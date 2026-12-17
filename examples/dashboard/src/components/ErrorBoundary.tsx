@@ -13,6 +13,10 @@ interface ErrorBoundaryState {
   showDetails: boolean;
 }
 
+const isDevelopment = Boolean(
+  (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV,
+);
+
 /**
  * Defence in depth for #136 / #103.
  *
@@ -67,13 +71,13 @@ export class ErrorBoundary extends React.Component<
           <button type="button" onClick={this.reset}>
             Try again
           </button>
-          {import.meta.env.DEV && (
+          {isDevelopment && (
             <button type="button" onClick={this.toggleDetails} aria-expanded={showDetails}>
               {showDetails ? 'Hide details' : 'Show details'}
             </button>
           )}
         </div>
-        {import.meta.env.DEV && showDetails && (
+        {isDevelopment && showDetails && (
           <details open style={{ marginTop: '0.75rem' }}>
             <summary>Development error details</summary>
             <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
