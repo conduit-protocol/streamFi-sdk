@@ -2,6 +2,17 @@
 
 Full method signatures, parameters, return types, and error conditions.
 
+## Example integration patterns
+
+- `examples/error-handling.ts` distinguishes typed contract errors from
+  transient RPC failures and uses `withRetry` only for retryable reads.
+- `examples/custom-wallet-adapter.ts` exposes capability metadata and a
+  `dispose()` lifecycle method for adapters that own external resources.
+- `examples/vesting-schedule.ts` prints a local cliff, midpoint, and completion
+  accrual table using `calculateVestedAmount` before submitting a transaction.
+- The dashboard `ErrorBoundary` provides a retry reset and development-only
+  stack details without exposing diagnostic data in production.
+
 ---
 
 ## `ConduitClient`
@@ -1335,3 +1346,4 @@ so equivalent filter values retain a stable result-array reference.
 The result includes `patchStream(patch)`, which merges a `Partial<StreamInfo>` into the currently
 loaded stream for optimistic UI updates. It leaves the state unchanged until a stream is loaded;
 use `refetch()` to revalidate from the SDK.
+
