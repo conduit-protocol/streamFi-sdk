@@ -82,6 +82,15 @@
   margin-bottom: 0.25rem;
 }
 
+.field-error {
+  color: var(--color-error);
+  font-size: 0.75rem;
+  margin: 0.35rem 0 0;
+}
+.input-field[aria-invalid="true"] {
+  border-color: var(--color-error);
+}
+
 @media (max-width: 768px) {
   .create-stream-form {
     padding: 1rem;
