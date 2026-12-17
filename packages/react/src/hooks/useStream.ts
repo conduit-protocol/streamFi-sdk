@@ -8,6 +8,8 @@ export interface UseStreamResult {
   error: Error | null;
   refetch: () => void;
   setStream: Dispatch<SetStateAction<StreamInfo | null>>;
+  /** Merge a partial stream update into the currently loaded stream. */
+  patchStream: (patch: Partial<StreamInfo>) => void;
 }
 
 export function useStream(streamId: bigint | string | null | undefined): UseStreamResult {
@@ -51,5 +53,9 @@ export function useStream(streamId: bigint | string | null | undefined): UseStre
     fetch();
   }, [fetch]);
 
-  return { stream, loading, error, refetch: fetch, setStream };
+  const patchStream = useCallback((patch: Partial<StreamInfo>) => {
+    setStream((current) => current === null ? null : { ...current, ...patch });
+  }, []);
+
+  return { stream, loading, error, refetch: fetch, setStream, patchStream };
 }

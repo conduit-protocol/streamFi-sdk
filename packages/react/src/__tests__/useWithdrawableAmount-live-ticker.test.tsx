@@ -3,9 +3,10 @@ import { render, act } from '@testing-library/react';
 import { useWithdrawableAmount } from '../hooks/useWithdrawableAmount.js';
 
 const mockWithdrawable = vi.fn();
+const mockGet = vi.fn();
 // Stable reference: `fetch`'s useCallback deps include `client`, so a fresh
 // object literal on every call would retrigger the mount effect each render.
-const mockClient = { streams: { withdrawable: mockWithdrawable } };
+const mockClient = { streams: { withdrawable: mockWithdrawable, get: mockGet } };
 
 // Mocked directly (bypassing StreamFiProvider) so this test isn't coupled to
 // the provider's unrelated setup/teardown behaviour.
@@ -27,6 +28,7 @@ describe('useWithdrawableAmount live ticker (#930)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mockWithdrawable.mockReset();
+    mockGet.mockReset();
     latestResult = undefined;
   });
   afterEach(() => {
@@ -109,5 +111,30 @@ describe('useWithdrawableAmount live ticker (#930)', () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(latestResult?.amount).toBeGreaterThanOrEqual(before ?? 0n);
+  });
+
+  it('clamps local accrual to the stream deposit less prior withdrawals', async () => {
+    mockWithdrawable.mockResolvedValueOnce(0n).mockResolvedValueOnce(1000n);
+    mockGet.mockResolvedValue({
+      ratePerSecond: 1000n,
+      startTime: 0,
+      endTime: 5,
+      withdrawn: 500n,
+    });
+
+    render(<Probe />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    mockWithdrawable.mockImplementation(() => new Promise(() => {}));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+
+    expect(latestResult?.amount).toBe(4500n);
   });
 });

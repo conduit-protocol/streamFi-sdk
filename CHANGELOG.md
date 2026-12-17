@@ -5,6 +5,7 @@ All notable changes are documented here. Format based on [Keep a Changelog](http
 ## [Unreleased]
 
 ### Added
+- `@streamfi/react`: `useWithdrawableAmount()` interpolates between RPC samples using exact `bigint` arithmetic and caps finite streams at their deposited amount; `useStreamCountdown()` aligns updates to whole-second boundaries and stops at completion; `useStreamList(params, filters)` memoizes client-side status/token filtering; and `useStream()` exposes `patchStream()` for optimistic local updates (#1276, #1275, #1274, #1273).
 - `StreamBuilder.build()` includes the `withMemo()` memo as base64 `Memo` XDR under `memo`, for off-chain reconciliation (for example, an invoice or employee reference). The field is omitted when no memo is set (#1170).
 - `calculateVestedAmount(stream, currentTimestampMs?)` returns the vested amount in stroops with millisecond interpolation, for live animated counters. It is exported from the package root (#1173).
 - `StreamBuilder` now accepts retroactive start times only within the prior 30 days and validates positive deposits during `build()`; stream listeners now include typed cliff-reached/top-up-extended events and resume missed ledger events after a temporary polling failure (#1065, #1066, #1067, #1068).

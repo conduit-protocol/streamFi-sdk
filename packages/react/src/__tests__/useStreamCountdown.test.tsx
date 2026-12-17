@@ -47,6 +47,22 @@ describe('useStreamCountdown', () => {
     expect(result.current.seconds).toBe(2);
   });
 
+  it('aligns the next tick to a whole-second boundary', () => {
+    vi.setSystemTime(new Date(BASE_MS + 250));
+    const target = BASE_SEC + 5;
+    const { result } = renderHook(() => useStreamCountdown(target));
+
+    act(() => {
+      vi.advanceTimersByTime(749);
+    });
+    expect(result.current.seconds).toBe(5);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.seconds).toBe(4);
+  });
+
   it('reports isPast once the target is reached and clamps at zero', () => {
     const target = BASE_SEC + 1;
     const { result } = renderHook(() => useStreamCountdown(target));
@@ -173,5 +189,6 @@ describe('useStreamCountdown', () => {
 
     expect(result.current.isPast).toBe(true);
     expect(result.current.progressFraction).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -26,7 +26,7 @@ export interface UseWithdrawableAmountOptions {
 
 export const DEFAULT_WITHDRAWABLE_INTERVAL_MS = 1000;
 
-/** Cadence of the local live-ticker that interpolates `amount` between RPC polls (#930). */
+/** Cadence of the local live-ticker that interpolates `amount` between RPC polls (#930, #1276). */
 const LIVE_TICK_INTERVAL_MS = 1000;
 
 export function useWithdrawableAmount(
@@ -42,7 +42,13 @@ export function useWithdrawableAmount(
   const requestIdRef = useRef(0);
   // The last authoritative (polled) sample, used both to estimate
   // `ratePerSecond` and as the baseline the live ticker interpolates from.
-  const lastSampleRef = useRef<{ amount: bigint; atMs: number } | null>(null);
+  const lastSampleRef = useRef<{
+    amount: bigint;
+    atMs: number;
+    streamId: bigint | string;
+  } | null>(null);
+  const maxWithdrawableRef = useRef<bigint | null>(null);
+  const streamSnapshotLoadedRef = useRef(false);
 
   const fetch = useCallback((silent = false) => {
     const requestId = ++requestIdRef.current;
@@ -53,30 +59,57 @@ export function useWithdrawableAmount(
       setLoading(false);
       setError(null);
       lastSampleRef.current = null;
+      maxWithdrawableRef.current = null;
+      streamSnapshotLoadedRef.current = false;
       return;
+    }
+
+    if (lastSampleRef.current && lastSampleRef.current.streamId !== streamId) {
+      lastSampleRef.current = null;
+      maxWithdrawableRef.current = null;
+      streamSnapshotLoadedRef.current = false;
+      setRatePerSecond(null);
     }
 
     if (!silent) setLoading(true);
     setError(null);
 
-    client.streams
-      .withdrawable(streamId)
-      .then((data) => {
+    const shouldFetchStream = !silent || !streamSnapshotLoadedRef.current;
+    const streamRequest = shouldFetchStream
+      ? client.streams.get?.(streamId) ?? Promise.resolve(null)
+      : Promise.resolve(null);
+
+    Promise.all([client.streams.withdrawable(streamId), streamRequest])
+      .then(([data, stream]) => {
         if (requestIdRef.current !== requestId) return;
 
+        if (stream) {
+          streamSnapshotLoadedRef.current = true;
+          if (stream.endTime > 0 && stream.endTime > stream.startTime) {
+            const deposited = stream.ratePerSecond * BigInt(stream.endTime - stream.startTime);
+            maxWithdrawableRef.current = deposited > stream.withdrawn
+              ? deposited - stream.withdrawn
+              : 0n;
+          } else {
+            maxWithdrawableRef.current = null;
+          }
+        }
+
         const now = Date.now();
-        const previous = lastSampleRef.current;
+        const previous = lastSampleRef.current?.streamId === streamId
+          ? lastSampleRef.current
+          : null;
         if (previous) {
-          const elapsedSeconds = (now - previous.atMs) / 1000;
+          const elapsedMs = BigInt(now - previous.atMs);
           const delta = data - previous.amount;
           // A withdrawal elsewhere between polls makes the delta negative,
           // which says nothing about the accrual rate, so the previous
           // estimate is kept rather than overwritten with a bogus value.
-          if (elapsedSeconds > 0 && delta >= 0n) {
-            setRatePerSecond(BigInt(Math.round(Number(delta) / elapsedSeconds)));
+          if (elapsedMs > 0n && delta >= 0n) {
+            setRatePerSecond((delta * 1000n + elapsedMs / 2n) / elapsedMs);
           }
         }
-        lastSampleRef.current = { amount: data, atMs: now };
+        lastSampleRef.current = { amount: data, atMs: now, streamId };
 
         setAmount(data);
         setLoading(false);
@@ -143,12 +176,21 @@ export function useWithdrawableAmount(
     const tick = () => {
       if (isHidden()) return;
       const sample = lastSampleRef.current;
-      if (sample === null || ratePerSecond === null || ratePerSecond <= 0n) return;
+      if (
+        sample === null ||
+        sample.streamId !== streamId ||
+        ratePerSecond === null ||
+        ratePerSecond <= 0n
+      ) return;
 
-      const elapsedSeconds = (Date.now() - sample.atMs) / 1000;
-      if (elapsedSeconds <= 0) return;
+      const elapsedMs = BigInt(Date.now() - sample.atMs);
+      if (elapsedMs <= 0n) return;
 
-      const interpolated = sample.amount + BigInt(Math.floor(elapsedSeconds * Number(ratePerSecond)));
+      const estimate = sample.amount + (elapsedMs * ratePerSecond) / 1000n;
+      const maxWithdrawable = maxWithdrawableRef.current;
+      const interpolated = maxWithdrawable !== null && estimate > maxWithdrawable
+        ? maxWithdrawable
+        : estimate;
       setAmount((current) => (current !== null && interpolated > current ? interpolated : current));
     };
 

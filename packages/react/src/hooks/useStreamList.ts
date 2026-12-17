@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ListStreamsParams, StreamInfo } from '@conduit-protocol/sdk';
 import { useStreamFiClient } from '../context/useStreamFiClient.js';
+
+export interface UseStreamListFilters {
+  /** Filter loaded streams by lifecycle status (active, paused, cancelled or ended). */
+  status?: string;
+  /** Filter loaded streams by token address or `native`, case-insensitively. */
+  token?: string;
+}
 
 export interface UseStreamListResult {
   streams: StreamInfo[];
@@ -10,7 +17,15 @@ export interface UseStreamListResult {
   loadMore: () => void;
 }
 
-export function useStreamList(params: ListStreamsParams): UseStreamListResult {
+/**
+ * Load streams and optionally filter the loaded pages by lifecycle status or
+ * token. The filtered array is memoized and retains its reference until the
+ * source streams or filter values change.
+ */
+export function useStreamList(
+  params: ListStreamsParams,
+  filters: UseStreamListFilters = {},
+): UseStreamListResult {
   const { client, isReady } = useStreamFiClient();
   const [streams, setStreams] = useState<StreamInfo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -18,6 +33,8 @@ export function useStreamList(params: ListStreamsParams): UseStreamListResult {
   const [cursor, setCursor] = useState<string | undefined>();
   const [hasMore, setHasMore] = useState(false);
   const requestId = useRef(0);
+  const statusFilter = filters.status?.toLowerCase();
+  const tokenFilter = filters.token?.toLowerCase();
 
   useEffect(() => {
     const id = ++requestId.current;
@@ -57,5 +74,24 @@ export function useStreamList(params: ListStreamsParams): UseStreamListResult {
     });
   }, [client, cursor, hasMore, isLoading, isReady, params]);
 
-  return { streams, isLoading, error, hasMore, loadMore };
+  const filteredStreams = useMemo(() => {
+    if (!statusFilter && !tokenFilter) return streams;
+
+    const now = Math.floor(Date.now() / 1000);
+    return streams.filter((stream) => {
+      if (tokenFilter && stream.token.toLowerCase() !== tokenFilter) return false;
+      if (!statusFilter) return true;
+
+      const status = stream.cancelled
+        ? 'cancelled'
+        : stream.paused
+          ? 'paused'
+          : stream.endTime > 0 && stream.endTime <= now
+            ? 'ended'
+            : 'active';
+      return status === statusFilter;
+    });
+  }, [streams, statusFilter, tokenFilter]);
+
+  return { streams: filteredStreams, isLoading, error, hasMore, loadMore };
 }
