@@ -14,6 +14,8 @@ export type ProjectNewEndTimeFn = (amount: bigint | string) => Date | null;
 
 export interface UseTopUpStreamOptions {
   tokenBalance?: bigint | string | null;
+  /** Current SEP-41 allowance for the top-up spender, when known. */
+  allowance?: bigint | string | null;
 }
 
 export interface UseTopUpStreamResult extends UseStreamMutationState {
@@ -51,14 +53,16 @@ function projectEndTime(
 /**
  * Deposit additional tokens into a stream.
  *
- * Validates the top-up amount against `tokenBalance` when provided. Loads the
- * stream's rate and end time so `projectNewEndTime(amount)` can show how far a
+ * Validates the top-up amount is positive and against `tokenBalance` and
+ * `allowance` when provided, before any wallet signing. Loads the stream's
+ * rate and end time so `projectNewEndTime(amount)` can show how far a
  * top-up extends the stream, assuming the deposit extends `endTime` by
  * `amount / ratePerSecond`. The stream is refetched after each successful
  * top-up so later projections use the new end time.
  *
  * @param streamId - The stream ID to top up.
  * @param options.tokenBalance - Optional: current owner balance to validate against.
+ * @param options.allowance - Optional: current token allowance to validate against.
  * @returns Hook state with `topUp` and `projectNewEndTime`.
  *
  * @example
@@ -75,7 +79,7 @@ export function useTopUpStream(
   streamId: StreamMutationId,
   options: UseTopUpStreamOptions = {},
 ): UseTopUpStreamResult {
-  const { tokenBalance } = options;
+  const { tokenBalance, allowance } = options;
   const { stream, refetch: refetchStream } = useStream(streamId);
   const { mutate, isPending, error, txHash, reset } = useStreamMutation(
     streamId,
@@ -83,7 +87,21 @@ export function useTopUpStream(
   );
 
   const topUp = useCallback<TopUpStreamFn>(async (amount) => {
-    const parsedAmount = BigInt(amount);
+    let parsedAmount: bigint;
+    try {
+      parsedAmount = BigInt(amount);
+    } catch {
+      throw new TypeError('Top-up amount must be a bigint-compatible integer.');
+    }
+    if (parsedAmount <= 0n) {
+      throw new Error('Top-up amount must be greater than zero.');
+    }
+    if (allowance !== undefined && allowance !== null) {
+      const allowed = BigInt(allowance);
+      if (allowed < parsedAmount) {
+        throw new Error('Top-up amount exceeds the approved token allowance.');
+      }
+    }
     if (tokenBalance !== undefined && tokenBalance !== null) {
       const balance = BigInt(tokenBalance);
       if (balance < parsedAmount) {
@@ -93,7 +111,7 @@ export function useTopUpStream(
     const hash = await mutate(amount);
     refetchStream();
     return hash;
-  }, [mutate, refetchStream, tokenBalance]);
+  }, [allowance, mutate, refetchStream, tokenBalance]);
 
   const projectNewEndTime = useCallback<ProjectNewEndTimeFn>(
     (amount) => projectEndTime(stream, amount),

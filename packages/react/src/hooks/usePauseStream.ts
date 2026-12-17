@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useStreamFiClient } from '../context/useStreamFiClient.js';
 import { useStream, type UseStreamResult } from './useStream.js';
 import { useStreamMutation, type StreamMutationId, type UseStreamMutationState } from './useStreamMutation.js';
 
@@ -13,7 +14,8 @@ export interface UsePauseStreamResult extends UseStreamMutationState {
 }
 
 export function usePauseStream(streamId: StreamMutationId): UsePauseStreamResult {
-  const { stream, setStream } = useStream(streamId) as UseStreamResult;
+  const { queryClient } = useStreamFiClient();
+  const { stream, setStream, refetch } = useStream(streamId) as UseStreamResult;
   const mutation = useStreamMutation(streamId, (client, id) => client.streams.pause(id));
 
   const pause = useCallback<PauseStreamFn>(async () => {
@@ -23,12 +25,22 @@ export function usePauseStream(streamId: StreamMutationId): UsePauseStreamResult
     }
 
     try {
-      return await mutation.mutate();
+      const hash = await mutation.mutate();
+      // Keep detail and list views consistent after a successful pause.
+      refetch();
+      if (queryClient) {
+        const idKey = streamId == null ? undefined : String(streamId);
+        void queryClient.invalidateQueries({ queryKey: ['streamfi', 'stream', idKey] });
+        void queryClient.invalidateQueries({ queryKey: ['streamfi', 'streams'] });
+        void queryClient.invalidateQueries({ queryKey: ['streamfi', 'streamsBySender'] });
+        void queryClient.invalidateQueries({ queryKey: ['streamfi', 'streamsByRecipient'] });
+      }
+      return hash;
     } catch (error) {
       if (previous) setStream(previous);
       throw error;
     }
-  }, [mutation, setStream, stream]);
+  }, [mutation, queryClient, refetch, setStream, stream, streamId]);
 
   return { ...mutation, mutate: pause, pause, isPausing: mutation.isPending };
 }

@@ -1,5 +1,6 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { isValidAddress } from '@conduit-protocol/sdk/utils';
+import { useStream } from './useStream.js';
 import { useStreamMutation, type StreamMutationId, type UseStreamMutationState } from './useStreamMutation.js';
 
 export type TransferRecipientFn = (newRecipient: string) => Promise<string>;
@@ -20,21 +21,33 @@ export interface UseTransferStreamRecipientResult extends UseStreamMutationState
   reset: () => void;
 }
 
+function assertTransferableRecipient(newRecipient: string, currentRecipient: string | undefined): void {
+  if (!isValidAddress(newRecipient)) {
+    throw new Error(`Invalid recipient address: "${newRecipient}". Must be a valid Stellar G… or C… address.`);
+  }
+  if (currentRecipient !== undefined && newRecipient === currentRecipient) {
+    throw new Error('New recipient must differ from the current recipient.');
+  }
+}
+
 /**
  * Transfer the beneficiary address on an active stream (#947).
  *
  * Validates `newRecipient` as a Stellar G... or C... address before
  * submitting, so compromised-key rotation flows fail fast with a clear
- * error instead of surfacing an on-chain rejection.
+ * error instead of surfacing an on-chain rejection. Rejects a self-transfer
+ * when the current recipient is known.
  */
 export function useTransferStreamRecipient(streamId: StreamMutationId): UseTransferStreamRecipientResult {
+  const { stream } = useStream(streamId);
+  const currentRecipient = stream?.recipient;
   const { mutate, isPending, error, txHash, reset: mutateReset } = useStreamMutation(
     streamId,
     (client, id, newRecipient: string) => {
-      if (!isValidAddress(newRecipient)) {
-        return Promise.reject(
-          new Error(`Invalid recipient address: "${newRecipient}". Must be a valid Stellar G… or C… address.`),
-        );
+      try {
+        assertTransferableRecipient(newRecipient, currentRecipient);
+      } catch (err) {
+        return Promise.reject(err);
       }
       return client.streams.transferRecipient(id, newRecipient);
     },
@@ -48,11 +61,9 @@ export function useTransferStreamRecipient(streamId: StreamMutationId): UseTrans
   );
 
   const initiateTransfer = useCallback((newRecipient: string) => {
-    if (!isValidAddress(newRecipient)) {
-      throw new Error(`Invalid recipient address: "${newRecipient}". Must be a valid Stellar G… or C… address.`);
-    }
+    assertTransferableRecipient(newRecipient, currentRecipient);
     setPendingRecipient(newRecipient);
-  }, []);
+  }, [currentRecipient]);
 
   const confirmTransfer = useCallback(
     (confirmedRecipient: string): Promise<string> => {
@@ -64,10 +75,15 @@ export function useTransferStreamRecipient(streamId: StreamMutationId): UseTrans
           new Error('Confirmation address does not match. Re-enter the recipient address exactly to confirm the transfer.'),
         );
       }
+      try {
+        assertTransferableRecipient(confirmedRecipient, currentRecipient);
+      } catch (err) {
+        return Promise.reject(err);
+      }
       setPendingRecipient(null);
       return mutate(confirmedRecipient);
     },
-    [mutate, pendingRecipient],
+    [currentRecipient, mutate, pendingRecipient],
   );
 
   const cancelTransfer = useCallback(() => {
