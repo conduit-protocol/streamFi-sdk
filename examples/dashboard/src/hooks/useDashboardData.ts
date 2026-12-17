@@ -1,4 +1,5 @@
 import { useQuery, useMutation } from "@apollo/client";
+import { useEffect, useMemo } from "react";
 import {
   GET_DASHBOARD_STATS,
   GET_RECENT_STREAMS,
@@ -52,12 +53,15 @@ interface TokenData {
  * so `loading` is always cleared — fixes the infinite-spinner bug (#158).
  */
 export function useDashboardStats(walletAddress: string) {
+  const controller = useMemo(() => new AbortController(), [walletAddress]);
+  useEffect(() => () => controller.abort(), [controller]);
   return useQuery<DashboardStatsData>(GET_DASHBOARD_STATS, {
     variables: { walletAddress },
     // Poll periodically to catch external state changes
     pollInterval: 30_000,
     // Surface errors (including timeouts) instead of leaving loading=true forever
     errorPolicy: 'all',
+    context: { fetchOptions: { signal: controller.signal } },
   });
 }
 
@@ -69,11 +73,14 @@ export function useDashboardStats(walletAddress: string) {
  * so `loading` is always cleared — fixes the infinite-spinner bug (#158).
  */
 export function useRecentStreams(walletAddress: string, limit = 20) {
+  const controller = useMemo(() => new AbortController(), [walletAddress]);
+  useEffect(() => () => controller.abort(), [controller]);
   return useQuery<RecentStreamsData>(GET_RECENT_STREAMS, {
     variables: { walletAddress, limit },
     pollInterval: 30_000,
     // Surface errors (including timeouts) instead of leaving loading=true forever
     errorPolicy: 'all',
+    context: { fetchOptions: { signal: controller.signal } },
   });
 }
 
