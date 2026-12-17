@@ -19,6 +19,7 @@ import type { WalletAdapter } from "./adapters/types.js";
 import type { ConnectionHealthStatus } from "./connection-health.js";
 import {
   DEFAULT_RPC,
+  NETWORK_PASSPHRASE,
   createRpcServer,
   registerRpcEndpointGroup,
   resolveRpcEndpoint,
@@ -28,7 +29,7 @@ import {
   getRelayerHealth,
   recordConnectionResult,
 } from "./connection-health.js";
-import { registerCustomFetch } from "./custom-fetch.js";
+import { registerCustomFetch, runWithRequestSignal } from "./custom-fetch.js";
 import { SorobanRpc } from "@stellar/stellar-sdk";
 import {
   StreamsModule,
@@ -48,7 +49,14 @@ import {
   UnsupportedChainError,
   CAIP2_TO_NETWORK,
   CircuitOpenError,
+  NetworkMismatchError,
 } from "./errors.js";
+
+/** Per-call options accepted by public client methods (#1216). */
+export interface ClientCallOptions {
+  /** Cancel the in-flight RPC work when the signal aborts. */
+  signal?: AbortSignal;
+}
 
 let rpcConnectionPoolingConfigured = false;
 
@@ -260,6 +268,12 @@ export class ConduitClient {
 
   private readonly rpcUrls: string[] = [];
 
+  /** Lifetime controller aborted by {@link destroy} (#1218). */
+  private readonly _lifetime = new AbortController();
+  private _destroyed = false;
+  /** Lazy one-time network handshake (#1217). */
+  private _networkHandshake: Promise<void> | undefined;
+
   /**
    * Initializes a new ConduitClient instance.
    *
@@ -322,6 +336,109 @@ export class ConduitClient {
   }
 
   /**
+   * Lazy one-time network handshake (#1217): compares the configured
+   * network passphrase with the RPC endpoint's `getNetwork` response the
+   * first time the client talks to the network. Caches success; failures
+   * (including a mismatch) are not cached so the next call can retry.
+   */
+  private _ensureNetworkMatches(): Promise<void> {
+    if (this._destroyed) {
+      return Promise.reject(
+        new DOMException("ConduitClient has been destroyed", "AbortError"),
+      );
+    }
+    if (!this._networkHandshake) {
+      this._networkHandshake = this._performNetworkHandshake().catch((err) => {
+        this._networkHandshake = undefined;
+        throw err;
+      });
+    }
+    return this._networkHandshake;
+  }
+
+  private async _performNetworkHandshake(): Promise<void> {
+    const expected = NETWORK_PASSPHRASE[this.config.network];
+    const net = await createRpcServer(this.config.rpcUrl).getNetwork();
+    const actual = net.passphrase;
+    if (actual !== expected) {
+      throw new NetworkMismatchError(expected, actual);
+    }
+  }
+
+  /**
+   * Run a client call with the caller's AbortSignal (#1216) linked to
+   * custom-fetch and to this client's lifetime (#1218).
+   */
+  private _withCall<T>(
+    options: ClientCallOptions | undefined,
+    fn: (signal: AbortSignal | undefined) => Promise<T>,
+  ): Promise<T> {
+    const signal = options?.signal;
+    if (signal?.aborted || this._lifetime.signal.aborted) {
+      return Promise.reject(
+        new DOMException("Aborted", "AbortError"),
+      );
+    }
+    return runWithRequestSignal(signal, () =>
+      this._raceAbort(fn(signal), this._lifetime.signal, signal),
+    );
+  }
+
+  /** Reject when either `a` or `b` aborts; settle with `promise` otherwise. */
+  private _raceAbort<T>(
+    promise: Promise<T>,
+    a: AbortSignal,
+    b?: AbortSignal,
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+      const cleanup = () => {
+        a.removeEventListener("abort", onAbort);
+        b?.removeEventListener("abort", onAbort);
+      };
+      if (a.aborted || b?.aborted) {
+        onAbort();
+        return;
+      }
+      a.addEventListener("abort", onAbort, { once: true });
+      b?.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (v) => {
+          cleanup();
+          resolve(v);
+        },
+        (e) => {
+          cleanup();
+          reject(e);
+        },
+      );
+    });
+  }
+
+  /**
+   * Graceful shutdown (#1218): clears memo caches, aborts in-flight calls,
+   * and disconnects active event subscriptions / relayers.
+   * Idempotent. Alias: {@link dispose}.
+   */
+  destroy(): void {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    this._lifetime.abort();
+    this.streams.destroy();
+    this._factory?.clearAddressCache();
+    this._portfolio?.clearCache();
+    this._snapshots?.clearCache();
+    this._risk?.clearCache();
+    this._batchAnalytics?.clearCache();
+    this._batchEngine?.clearCache();
+  }
+
+  /** Alias for {@link destroy}. */
+  dispose(): void {
+    this.destroy();
+  }
+
+  /**
    * Read many streams while staying under RPC rate limits.
    *
    * Duplicate IDs are collapsed, the remaining IDs are split into chunks of
@@ -335,28 +452,31 @@ export class ConduitClient {
    */
   async getStreamsBatch(
     streamIds: (bigint | string)[],
-    options: BatchGetStreamsOptions = {},
+    options: BatchGetStreamsOptions & ClientCallOptions = {},
   ): Promise<GetStreamInfosResult> {
-    const chunkSize = Math.max(1, Math.floor(options.chunkSize ?? 20) || 20);
-    const chunkDelayMs = Math.max(0, options.chunkDelayMs ?? 0);
-    const unique = [...new Set(streamIds.map((id) => BigInt(id)))];
+    return this._withCall(options, async () => {
+      await this._ensureNetworkMatches();
+      const chunkSize = Math.max(1, Math.floor(options.chunkSize ?? 20) || 20);
+      const chunkDelayMs = Math.max(0, options.chunkDelayMs ?? 0);
+      const unique = [...new Set(streamIds.map((id) => BigInt(id)))];
 
-    const results: StreamInfo[] = [];
-    const failures: GetStreamInfosResult["failures"] = [];
-    for (let i = 0; i < unique.length; i += chunkSize) {
-      if (i > 0 && chunkDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, chunkDelayMs));
+      const results: StreamInfo[] = [];
+      const failures: GetStreamInfosResult["failures"] = [];
+      for (let i = 0; i < unique.length; i += chunkSize) {
+        if (i > 0 && chunkDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, chunkDelayMs));
+        }
+        const chunk = await this.streams.getStreamInfos(
+          unique.slice(i, i + chunkSize),
+          options.maxConcurrency === undefined
+            ? {}
+            : { maxConcurrency: options.maxConcurrency },
+        );
+        results.push(...chunk.results);
+        failures.push(...chunk.failures);
       }
-      const chunk = await this.streams.getStreamInfos(
-        unique.slice(i, i + chunkSize),
-        options.maxConcurrency === undefined
-          ? {}
-          : { maxConcurrency: options.maxConcurrency },
-      );
-      results.push(...chunk.results);
-      failures.push(...chunk.failures);
-    }
-    return { results, failures };
+      return { results, failures };
+    });
   }
 
   /**
@@ -369,8 +489,11 @@ export class ConduitClient {
    * @returns A promise that resolves to the confirmed transaction hash.
    * @throws {Error} If the transaction fails to submit or confirm.
    */
-  async pauseStream(streamId: string): Promise<string> {
-    return this.streams.pause(streamId);
+  async pauseStream(streamId: string, options?: ClientCallOptions): Promise<string> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.pause(streamId, signal);
+    });
   }
 
   /**
@@ -383,8 +506,11 @@ export class ConduitClient {
    * @returns A promise that resolves to the confirmed transaction hash.
    * @throws {Error} If the transaction fails to submit or confirm.
    */
-  async unpauseStream(streamId: string): Promise<string> {
-    return this.streams.resume(streamId);
+  async unpauseStream(streamId: string, options?: ClientCallOptions): Promise<string> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.resume(streamId, signal);
+    });
   }
 
   // ── Stream operation hoists (fixes #540) ─────────────────────────────────────
@@ -394,61 +520,126 @@ export class ConduitClient {
   // reasonably expect client.create(), client.withdraw(), etc. to exist too.
 
   /** Create a new payment stream (sender only). */
-  async createStream(params: CreateStreamParams): Promise<CreateStreamResult> {
-    return this.streams.create(params);
+  async createStream(
+    params: CreateStreamParams,
+    options?: ClientCallOptions,
+  ): Promise<CreateStreamResult> {
+    return this._withCall(options, async () => {
+      await this._ensureNetworkMatches();
+      return this.streams.create(params);
+    });
   }
 
   /** Get stream details by ID. */
-  async getStream(streamId: string): Promise<StreamInfo> {
-    return this.streams.get(streamId);
+  async getStream(
+    streamId: string,
+    options?: ClientCallOptions,
+  ): Promise<StreamInfo> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.get(streamId, signal);
+    });
   }
 
   /** List streams with optional filtering. */
-  async listStreams(params?: ListStreamsParams): Promise<PaginatedStreams> {
-    return this.streams.list(params ?? {});
+  async listStreams(
+    params?: ListStreamsParams,
+    options?: ClientCallOptions,
+  ): Promise<PaginatedStreams> {
+    return this._withCall(options, async () => {
+      await this._ensureNetworkMatches();
+      return this.streams.list(params ?? {});
+    });
   }
 
   /** Get the withdrawable amount for a stream. */
-  async withdrawable(streamId: string): Promise<bigint> {
-    return this.streams.withdrawable(streamId);
+  async withdrawable(
+    streamId: string,
+    options?: ClientCallOptions,
+  ): Promise<bigint> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.withdrawable(streamId, signal);
+    });
   }
 
   /** Withdraw available tokens from a stream (recipient only). */
-  async withdraw(streamId: string): Promise<string> {
-    return this.streams.withdraw(streamId);
+  async withdraw(
+    streamId: string,
+    options?: ClientCallOptions,
+  ): Promise<string> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.withdraw(streamId, undefined, signal);
+    });
   }
 
   /** Cancel a stream (sender only). */
-  async cancelStream(streamId: string): Promise<string> {
-    return this.streams.cancel(streamId);
+  async cancelStream(
+    streamId: string,
+    options?: ClientCallOptions,
+  ): Promise<string> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.cancel(streamId, signal);
+    });
   }
 
   /** Top up a stream's deposit (sender only). */
-  async topUp(streamId: string, amount: bigint): Promise<string> {
-    return this.streams.topUp(streamId, amount);
+  async topUp(
+    streamId: string,
+    amount: bigint,
+    options?: ClientCallOptions,
+  ): Promise<string> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.topUp(streamId, amount, signal);
+    });
   }
 
   /** Claw back unstreamed tokens (sender only, if clawback is enabled). */
-  async clawback(streamId: string): Promise<bigint> {
-    return this.streams.clawback(streamId);
+  async clawback(
+    streamId: string,
+    options?: ClientCallOptions,
+  ): Promise<bigint> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.clawback(streamId, signal);
+    });
   }
 
   /** Force-cancel a stream paused beyond the threshold (recipient only). */
-  async forceCancel(streamId: string): Promise<string> {
-    return this.streams.forceCancel(streamId);
+  async forceCancel(
+    streamId: string,
+    options?: ClientCallOptions,
+  ): Promise<string> {
+    return this._withCall(options, async () => {
+      await this._ensureNetworkMatches();
+      return this.streams.forceCancel(streamId);
+    });
   }
 
   /** Transfer the recipient role to a new address (recipient only). */
   async transferRecipient(
     streamId: string,
     newRecipient: string,
+    options?: ClientCallOptions,
   ): Promise<string> {
-    return this.streams.transferRecipient(streamId, newRecipient);
+    return this._withCall(options, async () => {
+      await this._ensureNetworkMatches();
+      return this.streams.transferRecipient(streamId, newRecipient);
+    });
   }
 
   /** Get the cumulative amount streamed since start (regardless of withdrawals). */
-  async streamedTotal(streamId: string): Promise<bigint> {
-    return this.streams.streamedTotal(streamId);
+  async streamedTotal(
+    streamId: string,
+    options?: ClientCallOptions,
+  ): Promise<bigint> {
+    return this._withCall(options, async (signal) => {
+      await this._ensureNetworkMatches();
+      return this.streams.streamedTotal(streamId, signal);
+    });
   }
 
   /** Get formatted stream progress without an RPC round-trip. */
@@ -474,13 +665,23 @@ export class ConduitClient {
   /** Simulate stream creation to preview fees before signing. */
   async simulateCreateStream(
     params: CreateStreamParams,
+    options?: ClientCallOptions,
   ): Promise<StreamSimulationResult> {
-    return this.streams.simulateCreateStream(params);
+    return this._withCall(options, async () => {
+      await this._ensureNetworkMatches();
+      return this.streams.simulateCreateStream(params);
+    });
   }
 
   /** Estimate the network fee for a stream operation. */
-  async estimateFee(operation: StreamOperation): Promise<FeeEstimate> {
-    return this.streams.estimateFee(operation);
+  async estimateFee(
+    operation: StreamOperation,
+    options?: ClientCallOptions,
+  ): Promise<FeeEstimate> {
+    return this._withCall(options, async () => {
+      await this._ensureNetworkMatches();
+      return this.streams.estimateFee(operation);
+    });
   }
 
   /** Subscribe to on-chain events for a stream. */
@@ -581,6 +782,7 @@ export class ConduitClient {
   }
 
   async refreshConnectionHealth(): Promise<ConnectionHealthStatus> {
+    await this._ensureNetworkMatches().catch(() => undefined);
     const url = resolveRpcEndpoint(this.config.rpcUrl);
     const startedAt = Date.now();
     try {

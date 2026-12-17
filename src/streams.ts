@@ -415,49 +415,51 @@ export function calculateVestedPercentage(
 
 /**
  * Calculate the amount vested (streamed) by a stream as of a given instant,
- * in stroops, with millisecond resolution. Intended for live UI counters that
- * animate between ledger ticks (#1173).
+ * matching on-chain floor rounding and cliff semantics (#1219).
  *
- * Accrual is `ratePerSecond × elapsedMs / 1000`, so the result moves smoothly
- * within a second. The fractional part is truncated (floored), never rounded
- * up, so the counter never shows more than has accrued.
- *
- * On-chain accrual is recorded in whole seconds. At whole-second timestamps
- * this matches {@link calculateWithdrawableAmount} plus `stream.withdrawn`
- * exactly. Between seconds it is an off-chain estimate: the contract has not
- * yet recorded the sub-second portion.
+ * Accrual is `ratePerSecond × elapsed`, computed with `BigInt` floor division
+ * so a live UI counter can never briefly exceed the withdrawable stroops the
+ * contract would report. Nothing vests before `startTime` (the cliff): the
+ * result is `0` until the stream window opens.
  *
  * Follows the same pause, end-time and cancellation rules as
  * {@link calculateWithdrawableAmount}. Unlike that function, it does not
  * subtract `withdrawn`, so it reports total vested rather than the amount
  * currently withdrawable.
  *
+ * Sub-second `nowSeconds` values are floored via `BigInt` division, so the
+ * result moves smoothly for live ticking balances without ever rounding up.
+ *
  * @param stream - The stream snapshot (StreamInfo)
- * @param currentTimestampMs - Unix time in milliseconds; defaults to now
+ * @param nowSeconds - Unix timestamp in seconds (fractional allowed); defaults to now
  * @returns The vested amount in stroops (bigint), floored to whole stroops
  */
 export function calculateVestedAmount(
   stream: StreamInfo,
-  currentTimestampMs: number = Date.now(),
+  nowSeconds: number = Math.floor(Date.now() / 1000),
 ): bigint {
   if (stream.cancelled) return 0n;
 
-  const startMs = stream.startTime * 1000;
-  const endMs = stream.endTime * 1000;
-  const nowMs = Math.floor(currentTimestampMs);
+  // Cliff semantics: nothing vests before the stream start.
+  if (nowSeconds < stream.startTime) return 0n;
 
-  // Clamp to end time first, matching calculateWithdrawableAmount.
-  const endClampedMs = stream.endTime > 0 && nowMs > endMs ? endMs : nowMs;
+  const endClamped =
+    stream.endTime > 0 && nowSeconds > stream.endTime
+      ? stream.endTime
+      : nowSeconds;
 
   // Freeze accrual at pausedAt while paused and not yet past the end.
-  const effectiveNowMs =
-    stream.paused && stream.pausedAt * 1000 < endClampedMs
-      ? stream.pausedAt * 1000
-      : endClampedMs;
+  const effectiveNow =
+    stream.paused && stream.pausedAt < endClamped
+      ? stream.pausedAt
+      : endClamped;
 
-  const elapsedMs = effectiveNowMs - startMs;
-  if (elapsedMs <= 0) return 0n;
+  const elapsedSeconds = effectiveNow - stream.startTime;
+  if (elapsedSeconds <= 0) return 0n;
 
+  // BigInt floor division — sub-second remainders are truncated, never
+  // rounded up past the on-chain whole-second amount.
+  const elapsedMs = Math.floor(elapsedSeconds * 1000);
   return (stream.ratePerSecond * BigInt(elapsedMs)) / 1000n;
 }
 
@@ -694,6 +696,8 @@ export class StreamsModule {
   private _cachedCallerAddr: string | null = null;
   /** In-flight `get()` calls keyed by stream ID, shared by concurrent callers (#925). */
   private readonly _inFlightGets = new Map<bigint, Promise<StreamInfo>>();
+  /** Active event subscriptions torn down by {@link destroy} (#1218). */
+  private readonly _activeSubscriptions = new Set<Subscription>();
 
   private get _factory(): FactoryModule {
     if (!this._factoryInstance) {
@@ -2167,6 +2171,33 @@ export class StreamsModule {
   }
 
   /**
+   * Clear memoized fee estimates and in-flight read de-duplication (#1218).
+   * Pair with {@link clearAddressCache} on client teardown.
+   */
+  clearMemoCaches(): void {
+    this.feeEstimateCache.clear();
+    this._inFlightGets.clear();
+    this._cachedCallerAddr = null;
+  }
+
+  /**
+   * Graceful shutdown: clear memo caches and unsubscribe active event
+   * subscriptions so Node processes and Vitest runs do not leak handles (#1218).
+   */
+  destroy(): void {
+    this.clearMemoCaches();
+    this.clearAddressCache();
+    for (const sub of this._activeSubscriptions) {
+      try {
+        sub.unsubscribe();
+      } catch {
+        // Already torn down.
+      }
+    }
+    this._activeSubscriptions.clear();
+  }
+
+  /**
    * Address-resolution cache performance metrics.
    *
    * StreamsModule resolves stream IDs through FactoryModule's bounded LRU
@@ -2190,6 +2221,20 @@ export class StreamsModule {
     let inner: Subscription | null = null;
     let stopped = false;
 
+    const handle: Subscription = {
+      unsubscribe: () => {
+        stopped = true;
+        if (inner) {
+          inner.unsubscribe();
+          inner = null;
+        }
+        this._activeSubscriptions.delete(handle);
+        // Release handler references to prevent memory leaks
+        handlers = {};
+      },
+    };
+    this._activeSubscriptions.add(handle);
+
     this.subscribeAsync(streamId, handlers)
       .then((sub) => {
         if (!stopped) inner = sub;
@@ -2201,17 +2246,7 @@ export class StreamsModule {
         console.warn("[conduit-sdk] subscribe error:", error);
       });
 
-    return {
-      unsubscribe: () => {
-        stopped = true;
-        if (inner) {
-          inner.unsubscribe();
-          inner = null;
-        }
-        // Release handler references to prevent memory leaks
-        handlers = {};
-      },
-    };
+    return handle;
   }
 
   /**
@@ -2271,6 +2306,20 @@ export class StreamsModule {
     let inner: Subscription | null = null;
     let stopped = false;
 
+    const handle: Subscription = {
+      unsubscribe: () => {
+        stopped = true;
+        if (inner) {
+          inner.unsubscribe();
+          inner = null;
+        }
+        this._activeSubscriptions.delete(handle);
+        // Release handler references to prevent memory leaks
+        handlers = {};
+      },
+    };
+    this._activeSubscriptions.add(handle);
+
     this.subscribeToStreamsAsync(streamIds, handlers)
       .then((sub) => {
         if (!stopped) inner = sub;
@@ -2282,17 +2331,7 @@ export class StreamsModule {
         console.warn("[conduit-sdk] subscribeToStreams error:", error);
       });
 
-    return {
-      unsubscribe: () => {
-        stopped = true;
-        if (inner) {
-          inner.unsubscribe();
-          inner = null;
-        }
-        // Release handler references to prevent memory leaks
-        handlers = {};
-      },
-    };
+    return handle;
   }
 
   // Private helpers
