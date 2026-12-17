@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { useCreateStream } from '@streamfi/react';
-import { MIN_STREAM_DURATION_SECONDS } from '@conduit-protocol/sdk';
-import './CreateStreamForm.css';
+import { useState } from "react";
+import { useCreateStream } from "@streamfi/react";
+import { MIN_STREAM_DURATION_SECONDS } from "@conduit-protocol/sdk";
+import "./CreateStreamForm.css";
 
 interface CreateStreamFormProps {
   onSuccess?: () => void;
@@ -14,58 +14,74 @@ export default function CreateStreamForm({ onSuccess }: CreateStreamFormProps) {
   const { createStream, loading, error } = useCreateStream();
 
   const [formData, setFormData] = useState({
-    recipient: '',
-    token: 'native',
-    depositAmount: '',
-    durationDays: '30',
+    recipient: "",
+    token: "native",
+    depositAmount: "",
+    durationDays: "30",
     clawbackEnabled: false,
   });
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const handleChange = (
+    e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>,
+  ) => {
     const { name, value, type } = e.target;
+    setFieldErrors((prev) => {
+      if (!prev[name]) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
     setFormData((prev) => ({
       ...prev,
-      [name]: type === 'checkbox' ? (e.target as HTMLInputElement).checked : value,
+      [name]:
+        type === "checkbox" ? (e.target as HTMLInputElement).checked : value,
     }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const durationSeconds = parseInt(formData.durationDays) * 86400;
-    if (durationSeconds < MIN_STREAM_DURATION_SECONDS) {
-      alert(
-        `Duration must be at least ${Math.ceil(MIN_STREAM_DURATION_SECONDS / 3600)} hours`
-      );
-      return;
-    }
-
-    if (!formData.recipient.startsWith('G')) {
-      alert('Recipient must be a valid Stellar address (starting with G)');
-      return;
-    }
+    const errors: Record<string, string> = {};
+    const durationDays = Number(formData.durationDays);
+    if (!/^G[A-Z2-7]{55}$/.test(formData.recipient.trim()))
+      errors.recipient =
+        "Enter a valid Stellar account address (56 characters beginning with G).";
+    const amount = Number(formData.depositAmount);
+    if (!Number.isFinite(amount) || amount <= 0)
+      errors.depositAmount = "Deposit amount must be greater than zero.";
+    if (
+      !Number.isFinite(durationDays) ||
+      durationDays <= 0 ||
+      durationDays * 86400 < MIN_STREAM_DURATION_SECONDS
+    )
+      errors.durationDays = `Duration must be at least ${Math.ceil(MIN_STREAM_DURATION_SECONDS / 86400)} day.`;
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+    const durationSeconds = durationDays * 86400;
 
     try {
       await createStream({
         recipient: formData.recipient,
-        token: formData.token as 'native' | { address: string; decimals: number; code: string },
+        token: formData.token as
+          "native" | { address: string; decimals: number; code: string },
         depositAmount: formData.depositAmount,
         durationSeconds,
         clawbackEnabled: formData.clawbackEnabled,
       });
 
-      alert('✅ Stream created successfully!');
+      alert("✅ Stream created successfully!");
       setFormData({
-        recipient: '',
-        token: 'native',
-        depositAmount: '',
-        durationDays: '30',
+        recipient: "",
+        token: "native",
+        depositAmount: "",
+        durationDays: "30",
         clawbackEnabled: false,
       });
       onSuccess?.();
     } catch (err) {
       // Error is already in the hook's error state
-      console.error('Failed to create stream:', err);
+      console.error("Failed to create stream:", err);
     }
   };
 
@@ -83,8 +99,17 @@ export default function CreateStreamForm({ onSuccess }: CreateStreamFormProps) {
           disabled={loading}
           className="input-field"
           required
+          aria-invalid={Boolean(fieldErrors.recipient)}
+          aria-describedby={
+            fieldErrors.recipient ? "recipient-error" : undefined
+          }
         />
         <small>The account that will receive the stream</small>
+        {fieldErrors.recipient && (
+          <p id="recipient-error" className="field-error" role="alert">
+            {fieldErrors.recipient}
+          </p>
+        )}
       </div>
 
       <div className="form-group">
@@ -115,8 +140,17 @@ export default function CreateStreamForm({ onSuccess }: CreateStreamFormProps) {
           disabled={loading}
           className="input-field"
           required
+          aria-invalid={Boolean(fieldErrors.depositAmount)}
+          aria-describedby={
+            fieldErrors.depositAmount ? "deposit-error" : undefined
+          }
         />
         <small>Total amount to stream (in XLM)</small>
+        {fieldErrors.depositAmount && (
+          <p id="deposit-error" className="field-error" role="alert">
+            {fieldErrors.depositAmount}
+          </p>
+        )}
       </div>
 
       <div className="form-group">
@@ -132,8 +166,17 @@ export default function CreateStreamForm({ onSuccess }: CreateStreamFormProps) {
           disabled={loading}
           className="input-field"
           required
+          aria-invalid={Boolean(fieldErrors.durationDays)}
+          aria-describedby={
+            fieldErrors.durationDays ? "duration-error" : undefined
+          }
         />
         <small>Stream duration in days (minimum ~1 hour)</small>
+        {fieldErrors.durationDays && (
+          <p id="duration-error" className="field-error" role="alert">
+            {fieldErrors.durationDays}
+          </p>
+        )}
       </div>
 
       <div className="form-group form-group--checkbox">
@@ -157,8 +200,12 @@ export default function CreateStreamForm({ onSuccess }: CreateStreamFormProps) {
         </div>
       )}
 
-      <button type="submit" disabled={loading} className="btn btn-primary btn-block">
-        {loading ? 'Creating...' : 'Create Stream'}
+      <button
+        type="submit"
+        disabled={loading}
+        className="btn btn-primary btn-block"
+      >
+        {loading ? "Creating..." : "Create Stream"}
       </button>
     </form>
   );
