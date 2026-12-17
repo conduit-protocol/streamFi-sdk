@@ -22,6 +22,8 @@ export interface GovernorConfig {
   formattedMinDuration?: string;
   /** Formatted human-readable string for maximum stream duration */
   formattedMaxDuration?: string;
+  /** Quorum expressed as a display-ready percentage. */
+  formattedQuorum?: string;
 }
 
 export interface UseGovernorConfigResult {
@@ -113,6 +115,9 @@ export function useGovernorConfig(pollIntervalMs = 60_000): UseGovernorConfigRes
               : data.maxDuration != null
                 ? formatLedgerDuration(data.maxDuration)
                 : undefined,
+          formattedQuorum: data.quorumBps != null
+            ? `${(Number(data.quorumBps) / 100).toFixed(2)}%`
+            : data.quorum != null ? `${Number(data.quorum)}%` : undefined,
         };
         setConfig(enriched);
         setLoading(false);

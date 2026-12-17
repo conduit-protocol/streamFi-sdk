@@ -20,6 +20,17 @@ export interface UseNetworkSwitcherOptions {
   onNetworkChange?: (newNetwork: Network) => void;
 }
 
+const NETWORK_STORAGE_KEY = 'streamfi:last-network';
+
+function readStoredNetwork(isSupported: (network: string) => boolean): Network | null {
+  try {
+    const value = globalThis.localStorage?.getItem(NETWORK_STORAGE_KEY);
+    return value && isSupported(value) ? value as Network : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Hook for reactive network reading and toggling in StreamFi React applications.
  *
@@ -67,6 +78,11 @@ export function useNetworkSwitcher(options?: UseNetworkSwitcherOptions): UseNetw
   }
 
   useEffect(() => {
+    const stored = readStoredNetwork(ctx.isSupportedNetwork);
+    if (stored && stored !== ctx.network) ctx.setNetwork(stored);
+  }, []);
+
+  useEffect(() => {
     if (ctx.network && options?.onNetworkChange) {
       options.onNetworkChange(ctx.network);
     }
@@ -111,6 +127,11 @@ export function useNetworkSwitcher(options?: UseNetworkSwitcherOptions): UseNetw
       }
 
       ctx.setNetwork(targetNetwork as Network);
+      try {
+        globalThis.localStorage?.setItem(NETWORK_STORAGE_KEY, targetNetwork);
+      } catch {
+        // Storage is optional (SSR, privacy mode, or blocked browser storage).
+      }
       return true;
     },
     [ctx],
