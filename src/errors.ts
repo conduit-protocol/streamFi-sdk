@@ -1683,6 +1683,53 @@ export function isRecoverableError(err: unknown): boolean {
   return false;
 }
 
+// ── Retryable error classification ─────────────────────────────────────
+
+/** Stellar/Horizon result codes that signal a stale sequence number. */
+const RETRYABLE_SEQUENCE_CODES = new Set(['tx_bad_seq']);
+const SEQUENCE_MISMATCH_PATTERN =
+  /\btx_bad_seq\b|\bsequence (?:number )?(?:mismatch|out of order|too low|too high)\b/i;
+
+function isRetryableSequenceError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    message?: unknown;
+    name?: unknown;
+    resultCodes?: { transaction?: unknown };
+  };
+
+  if (typeof e.code === 'string' && RETRYABLE_SEQUENCE_CODES.has(e.code)) return true;
+  if (
+    e.resultCodes &&
+    typeof e.resultCodes.transaction === 'string' &&
+    RETRYABLE_SEQUENCE_CODES.has(e.resultCodes.transaction)
+  ) {
+    return true;
+  }
+  if (typeof e.message === 'string' && SEQUENCE_MISMATCH_PATTERN.test(e.message)) return true;
+  if (typeof e.name === 'string' && /sequence/i.test(e.name) && /mismatch|bad/i.test(e.name)) return true;
+  return false;
+}
+
+/**
+ * Returns `true` when a failed call is worth retrying: the recoverable cases
+ * from {@link isRecoverableError} (408/425/429/5xx, timeouts, socket errors,
+ * open circuit) plus Stellar sequence-number mismatches (`tx_bad_seq`), where
+ * rebuilding the transaction with the fresh sequence succeeds. Contract
+ * rejections, auth/validation errors, user aborts and unknown values return
+ * `false`. The `cause` chain is followed.
+ */
+export function isRetryableError(err: unknown): boolean {
+  if (isRecoverableError(err)) return true;
+  let current: unknown = err;
+  for (let depth = 0; depth < 5 && current != null; depth++) {
+    if (isRetryableSequenceError(current)) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 // ── Contract error parsing ────────────────────────────────────────────────────
 
 /**
