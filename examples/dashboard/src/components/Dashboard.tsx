@@ -156,9 +156,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <section className={styles.statsSection}>
           <div className={styles.statCard}>
             <span className={styles.statLabel}>Active Streams</span>
-            <span className={styles.statValue}>
+            <span className={styles.statValue} aria-busy={statsLoading}>
               {statsLoading
-                ? "..."
+                ? <span className={styles.skeletonValue} aria-label="Loading active streams" />
                 : statsError
                   ? "--"
                   : (stats?.activeStreams ?? 0)}
@@ -166,9 +166,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <div className={styles.statCard}>
             <span className={styles.statLabel}>Total Volume</span>
-            <span className={styles.statValue}>
+            <span className={styles.statValue} aria-busy={statsLoading}>
               {statsLoading
-                ? "..."
+                ? <span className={styles.skeletonValue} aria-label="Loading total volume" />
                 : statsError
                   ? "--"
                   : `$${stats?.totalVolume ?? "0"}`}
@@ -176,9 +176,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <div className={styles.statCard}>
             <span className={styles.statLabel}>Pending</span>
-            <span className={styles.statValue}>
+            <span className={styles.statValue} aria-busy={statsLoading}>
               {statsLoading
-                ? "..."
+                ? <span className={styles.skeletonValue} aria-label="Loading pending streams" />
                 : statsError
                   ? "--"
                   : (stats?.pendingStreams ?? 0)}
@@ -210,11 +210,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </thead>
                 <tbody>
                   {streamsLoading ? (
-                    <tr>
-                      <td colSpan={5} className={styles.loadingCell}>
-                        Loading streams...
-                      </td>
-                    </tr>
+                    Array.from({ length: 4 }, (_, index) => (
+                      <tr key={`stream-skeleton-${index}`} aria-hidden="true">
+                        {Array.from({ length: 5 }, (_, cell) => (
+                          <td key={cell} className={styles.loadingCell}><span className={styles.skeletonRow} /></td>
+                        ))}
+                      </tr>
+                    ))
                   ) : streams.length === 0 ? (
                     <tr>
                       <td colSpan={5} className={styles.loadingCell}>
