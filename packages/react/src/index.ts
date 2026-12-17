@@ -15,7 +15,10 @@ export type {
   StreamNote,
 } from "./hooks/useStreamNotes.js";
 export { useStreamList } from "./hooks/useStreamList.js";
-export type { UseStreamListResult } from "./hooks/useStreamList.js";
+export type {
+  UseStreamListFilters,
+  UseStreamListResult,
+} from "./hooks/useStreamList.js";
 export { useCreateStream } from "./hooks/useCreateStream.js";
 export type {
   UseCreateStreamState,

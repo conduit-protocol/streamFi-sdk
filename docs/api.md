@@ -1306,3 +1306,32 @@ are encoded only when actually flushed.
 
 `packMessage(message)` and `unpackMessage(data)` are exported from the root entry point (and the
 `./relayer` subpath) for testing and custom transports. Malformed frames decode to `null`.
+
+---
+
+## `@streamfi/react` hooks
+
+### `useWithdrawableAmount(streamId, options?)`
+
+The hook continues polling the authoritative withdrawable amount at the configured interval and
+interpolates between samples locally using `bigint` arithmetic. For finite streams, interpolation
+is capped at the scheduled deposit less the amount already withdrawn. The stream snapshot used to
+derive that cap is refreshed on the initial load and explicit `refetch()` calls; periodic polls
+remain focused on the withdrawable amount.
+
+### `useStreamCountdown(targetTimestamp, startTimestamp?)`
+
+Countdown updates are scheduled at whole-second boundaries and stop once the target timestamp is
+reached. Its return shape and timestamp units are unchanged.
+
+### `useStreamList(params, filters?)`
+
+`filters` accepts optional `status` (`active`, `paused`, `cancelled`, or `ended`) and `token`
+strings. Filtering is client-side over the streams loaded so far, case-insensitive, and memoized
+so equivalent filter values retain a stable result-array reference.
+
+### `useStream(streamId)`
+
+The result includes `patchStream(patch)`, which merges a `Partial<StreamInfo>` into the currently
+loaded stream for optimistic UI updates. It leaves the state unchanged until a stream is loaded;
+use `refetch()` to revalidate from the SDK.

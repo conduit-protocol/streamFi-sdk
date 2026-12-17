@@ -61,10 +61,8 @@ export function useStreamCountdown(
 
   const hasTarget = isFiniteTimestamp(targetTimestamp);
 
-  // Re-sync on mount and whenever the target changes, then poll the clock on
-  // animation frames. State only changes when the whole-second value changes,
-  // so React re-renders once per visible tick and the display lands on the
-  // second boundary instead of drifting up to a second behind a setInterval.
+  // Re-sync on mount and whenever the target changes, then schedule each tick
+  // at the next whole-second boundary instead of allowing interval drift.
   // `targetTimestamp` is intentionally a dependency: a changed deadline must
   // not keep counting down against the old value.
   useEffect(() => {
@@ -72,14 +70,15 @@ export function useStreamCountdown(
 
     let lastSecond = currentUnixSeconds();
     setNow(lastSecond);
+    if (lastSecond >= targetTimestamp) return;
 
-    const hasRaf = typeof requestAnimationFrame === 'function';
-    let handle: ReturnType<typeof setTimeout> | number | undefined;
+    let handle: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
 
     const schedule = () => {
       if (cancelled) return;
-      handle = hasRaf ? requestAnimationFrame(tick) : setTimeout(tick, 250);
+      const delay = 1000 - (Date.now() % 1000);
+      handle = setTimeout(tick, delay);
     };
 
     const tick = () => {
@@ -88,15 +87,14 @@ export function useStreamCountdown(
         lastSecond = second;
         setNow(second);
       }
-      schedule();
+      if (second < targetTimestamp) schedule();
     };
 
     schedule();
 
     return () => {
       cancelled = true;
-      if (hasRaf) cancelAnimationFrame(handle as number);
-      else clearTimeout(handle as ReturnType<typeof setTimeout>);
+      if (handle !== undefined) clearTimeout(handle);
     };
   }, [hasTarget, targetTimestamp]);
 
