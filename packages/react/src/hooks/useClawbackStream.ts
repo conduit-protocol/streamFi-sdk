@@ -1,6 +1,7 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ConduitClient } from '@conduit-protocol/sdk';
 import { useStreamFiClient } from '../context/useStreamFiClient.js';
+import { useStream } from './useStream.js';
 import type { StreamMutationId } from './useStreamMutation.js';
 
 /** Options accepted by `useClawbackStream` (#946). */
@@ -24,12 +25,38 @@ export interface UseClawbackStreamResult {
   error: Error | null;
   reclaimedAmount: bigint | null;
   txHash: string | null;
+  /** Whether the connected account is authorized to claw back this stream. */
+  canClawback: boolean;
   /** The `complianceReason` passed in options, surfaced for audit-trail display. */
   complianceReason: string | undefined;
   /** The `authorizedBy` passed in options, surfaced for audit-trail display. */
   authorizedBy: string | undefined;
   clawback: ClawbackStreamFn;
   reset: () => void;
+}
+
+async function resolveCallerAddress(client: ConduitClient | null): Promise<string | null> {
+  if (!client) return null;
+  const cfg = (
+    client as unknown as {
+      config?: {
+        wallet?: { getPublicKey?: () => Promise<string> | string };
+        signer?: { publicKey?: () => string };
+        keypair?: { publicKey?: () => string };
+      };
+    }
+  ).config;
+  try {
+    if (cfg?.wallet?.getPublicKey) {
+      const pk = await cfg.wallet.getPublicKey();
+      return pk || null;
+    }
+    if (cfg?.signer?.publicKey) return cfg.signer.publicKey() || null;
+    if (cfg?.keypair?.publicKey) return cfg.keypair.publicKey() || null;
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 /**
@@ -39,6 +66,10 @@ export interface UseClawbackStreamResult {
  * (bigint) instead of a transaction hash, so it uses a custom mutation
  * instead of `useStreamMutation`. Pass `complianceReason` and `authorizedBy`
  * options to surface audit-trail metadata in the returned state.
+ *
+ * `canClawback` is true when the stream allows clawback and the connected
+ * account is the stream sender, so UIs can gate the action without scattering
+ * permission checks.
  */
 export function useClawbackStream(
   streamId: StreamMutationId,
@@ -46,12 +77,31 @@ export function useClawbackStream(
 ): UseClawbackStreamResult {
   const { complianceReason, authorizedBy } = options;
   const { client, isReady } = useStreamFiClient();
+  const { stream } = useStream(streamId);
+  const [callerAddress, setCallerAddress] = useState<string | null>(null);
   const [state, setState] = useState<{
     isPending: boolean;
     error: Error | null;
     reclaimedAmount: bigint | null;
     txHash: string | null;
   }>({ isPending: false, error: null, reclaimedAmount: null, txHash: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    resolveCallerAddress(client).then((addr) => {
+      if (!cancelled) setCallerAddress(addr);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  const canClawback =
+    stream != null &&
+    stream.clawbackEnabled &&
+    !stream.cancelled &&
+    callerAddress != null &&
+    callerAddress === stream.sender;
 
   const reset = useCallback(() => {
     setState({ isPending: false, error: null, reclaimedAmount: null, txHash: null });
@@ -92,5 +142,5 @@ export function useClawbackStream(
     }
   }, [client, isReady, streamId]);
 
-  return { ...state, clawback, reset, complianceReason, authorizedBy };
+  return { ...state, clawback, canClawback, reset, complianceReason, authorizedBy };
 }
