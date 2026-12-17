@@ -1,4 +1,5 @@
 import { ApolloClient, InMemoryCache, HttpLink } from "@apollo/client";
+import { RetryLink } from "@apollo/client/link/retry";
 
 /**
  * Default timeout (ms) for GraphQL requests to the indexer.
@@ -29,8 +30,19 @@ const httpLink = new HttpLink({
   },
 });
 
+const retryLink = new RetryLink({
+  delay: { initial: 300, max: 5_000, jitter: true },
+  attempts: {
+    max: 3,
+    retryIf: (error) => {
+      const status = error?.statusCode ?? error?.response?.status;
+      return typeof status === "number" && status >= 500 && status < 600;
+    },
+  },
+});
+
 export const apolloClient = new ApolloClient({
-  link: httpLink,
+  link: retryLink.concat(httpLink),
   cache: new InMemoryCache({
     typePolicies: {
       Query: {
