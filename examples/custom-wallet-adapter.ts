@@ -28,6 +28,15 @@ import { Transaction } from '@stellar/stellar-sdk';
 class MyCustomWalletAdapter implements WalletAdapter {
   private connectedPublicKey: string | null = null;
   private walletBackendUrl: string;
+  private disposed = false;
+
+  /** Metadata a dApp can use to avoid probing unsupported wallet features. */
+  readonly capabilities = {
+    chain: 'stellar',
+    signing: true,
+    connection: true,
+    disposal: true,
+  } as const;
 
   constructor(options: { backendUrl: string }) {
     this.walletBackendUrl = options.backendUrl;
@@ -45,6 +54,7 @@ class MyCustomWalletAdapter implements WalletAdapter {
    * This might prompt the user in a real wallet implementation.
    */
   async connect(): Promise<string> {
+    this.assertActive();
     console.log('Connecting to MyCustomWallet...');
 
     // In a real implementation, this would:
@@ -97,10 +107,22 @@ class MyCustomWalletAdapter implements WalletAdapter {
   }
 
   /**
+   * Release wallet resources when the adapter is no longer needed.
+   * Keeping this separate from `disconnect()` makes it safe to use the
+   * adapter in providers that own its lifecycle.
+   */
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    await this.disconnect();
+    this.disposed = true;
+  }
+
+  /**
    * Get the current account's public key.
    * Returns synchronously if connected, or throws if not.
    */
   getPublicKey(): string | Promise<string> {
+    this.assertActive();
     if (!this.connectedPublicKey) {
       throw new Error(
         'MyCustomWallet is not connected. Call connect() first.'
@@ -122,6 +144,7 @@ class MyCustomWalletAdapter implements WalletAdapter {
     tx: Transaction | string,
     opts?: SignTransactionOptions,
   ): Promise<Transaction | string> {
+    this.assertActive();
     if (!this.isConnected()) {
       throw new Error(
         'MyCustomWallet is not connected. Call connect() first.'
@@ -167,6 +190,12 @@ class MyCustomWalletAdapter implements WalletAdapter {
     }
   }
 
+  private assertActive(): void {
+    if (this.disposed) {
+      throw new Error('MyCustomWallet has been disposed and cannot be reused.');
+    }
+  }
+
   /**
    * Optional: expose the current network/chain ID.
    * Useful if the wallet validates that operations match its configured network.
@@ -209,12 +238,12 @@ async function main(): Promise<void> {
     console.log(`Stream created: ${result.streamId}`);
     console.log(`Transaction: ${result.txHash}`);
 
-    // Always disconnect when done.
-    await walletAdapter.disconnect();
+    // Always release the adapter when done.
+    await walletAdapter.dispose();
   } catch (err) {
     console.error('Error:', err);
     try {
-      await walletAdapter.disconnect();
+      await walletAdapter.dispose();
     } catch (disconnectErr) {
       console.warn('Cleanup error:', disconnectErr);
     }
@@ -258,3 +287,4 @@ async function main(): Promise<void> {
 
 // Export for use in other modules.
 export { MyCustomWalletAdapter };
+
