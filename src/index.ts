@@ -251,6 +251,7 @@ export type {
 // Utils are exported via the /utils subpath export, but also available here
 export {
   toStroops,
+  parseTokenAmount,
   fromStroops,
   calculateRate,
   calculateYield,

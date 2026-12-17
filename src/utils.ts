@@ -13,6 +13,47 @@ function pow10(decimals: number): bigint {
   return decimals < POW10.length ? POW10[decimals]! : BigInt(10 ** decimals);
 }
 
+/** Largest amount a Stellar contract asset (i128) can represent. */
+const MAX_TOKEN_AMOUNT = (1n << 127n) - 1n;
+
+const TOKEN_AMOUNT_PATTERN = /^\d+(?:\.\d+)?$/;
+
+/**
+ * Parse a user-supplied decimal amount string into an exact integer amount
+ * (e.g. stroops) using BigInt arithmetic — no floating point involved.
+ *
+ * Strict by design: scientific notation (`1e3`), signs, whitespace, more
+ * fractional digits than `decimals`, and values above the Stellar i128 range
+ * are rejected instead of being silently rounded.
+ *
+ * @example
+ * parseTokenAmount('0.1', 7)             // 1_000_000n
+ * parseTokenAmount('1000000.0000001', 7) // 10_000_000_000_001n
+ * parseTokenAmount('42', 0)              // 42n
+ * parseTokenAmount('1e3', 7)             // throws
+ */
+export function parseTokenAmount(input: string, decimals: number): bigint {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new RangeError(`decimals must be an integer between 0 and 18, got ${decimals}`);
+  }
+  if (typeof input !== 'string' || !TOKEN_AMOUNT_PATTERN.test(input)) {
+    throw new Error(`Invalid token amount: "${String(input)}"`);
+  }
+
+  const [whole, fraction = ''] = input.split('.');
+  if (fraction.length > decimals) {
+    throw new RangeError(
+      `Too many decimal places: "${input}" has ${fraction.length}, allowed ${decimals}`,
+    );
+  }
+
+  const scaled = BigInt(whole + fraction.padEnd(decimals, '0'));
+  if (scaled > MAX_TOKEN_AMOUNT) {
+    throw new RangeError(`Token amount "${input}" overflows the Stellar i128 range`);
+  }
+  return scaled;
+}
+
 /**
  * Convert a display amount string to stroops (bigint).
  *
