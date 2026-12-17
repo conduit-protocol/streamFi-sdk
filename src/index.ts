@@ -165,6 +165,7 @@ export {
   WalletTimeoutError,
   AlbedoInvalidSignatureError,
   isRecoverableError,
+  isRetryableError,
   StreamFiError,
   IndexerMaxPagesExceededError,
   MissingTrustlineError,
