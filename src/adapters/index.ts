@@ -1,4 +1,4 @@
-export type { WalletAdapter, SignTransactionOptions } from './types.js';
+export type { WalletAdapter, SignTransactionOptions, WalletCapabilities } from './types.js';
 
 /** A browser wallet that was detected in the current environment. */
 export interface AvailableWallet {
@@ -53,6 +53,7 @@ export {
 
 import { FreighterWalletAdapter } from './freighter.js';
 import { AlbedoWalletAdapter } from './albedo.js';
+import type { WalletAdapter } from './types.js';
 
 /**
  * Detect browser wallet APIs without requesting access or opening a prompt.
@@ -79,4 +80,27 @@ export async function detectAvailableWallets(): Promise<AvailableWallet[]> {
   }
 
   return wallets;
+}
+
+/**
+ * Detect browser wallets and instantiate an adapter for each, in preference
+ * order (Freighter, then Albedo).
+ */
+export async function detectAvailableAdapters(): Promise<WalletAdapter[]> {
+  const wallets = await detectAvailableWallets();
+  return wallets.map((wallet) =>
+    wallet.id === 'freighter' ? new FreighterWalletAdapter() : new AlbedoWalletAdapter(),
+  );
+}
+
+/**
+ * Instantiate a wallet adapter for the first available browser wallet.
+ * Throws when none is detected so quickstarts can surface an install prompt.
+ */
+export async function createAutoWalletAdapter(): Promise<WalletAdapter> {
+  const [adapter] = await detectAvailableAdapters();
+  if (!adapter) {
+    throw new Error('createAutoWalletAdapter: no supported browser wallet detected');
+  }
+  return adapter;
 }

@@ -9,6 +9,19 @@ export interface SignTransactionOptions {
 }
 
 /**
+ * Explicit capability flags for a wallet adapter so UI components can adapt
+ * cleanly without brittle `typeof` checks.
+ */
+export interface WalletCapabilities {
+  /** Wallet can prompt the user to switch network. */
+  networkSwitching?: boolean;
+  /** Wallet supports signing arbitrary messages (e.g. auth challenges). */
+  messageSigning?: boolean;
+  /** Wallet emits an event when the active account changes. */
+  accountChangeSubscription?: boolean;
+}
+
+/**
  * Generic wallet adapter interface for Stellar / Soroban transaction signing.
  * Allows StreamFi SDK to support browser wallets, mobile wallets (WalletConnect v2),
  * Freighter, Albedo, or direct Keypairs uniformly.
@@ -43,5 +56,10 @@ export interface WalletAdapter {
    * Disconnects the wallet session if applicable.
    */
   disconnect?(): Promise<void>;
+  /**
+   * Capability flags for this wallet. Omitted flags mean the capability is not
+   * supported.
+   */
+  capabilities?: WalletCapabilities;
   chainId?: string;
 }
