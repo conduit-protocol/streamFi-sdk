@@ -4,6 +4,7 @@ import { NetworkMismatchError, WalletTimeoutError } from '../errors.js';
 
 /** Default time (ms) to wait for Freighter to resolve a `signTransaction` call before rejecting with {@link WalletTimeoutError}. */
 export const DEFAULT_FREIGHTER_SIGN_TIMEOUT_MS = 60_000;
+export const DEFAULT_FREIGHTER_READY_TIMEOUT_MS = 15_000;
 
 /**
  * Races `pending` against a timer so a Freighter popup the user ignores or
@@ -74,6 +75,13 @@ export interface FreighterWalletAdapterOptions {
    */
   signTimeoutMs?: number;
   /**
+   * Max time (ms) to wait for Freighter readiness (`connect` / `getPublicKey`)
+   * before rejecting with {@link WalletTimeoutError} (#1254) â€” e.g. the
+   * extension is locked or slow to inject. Default 15000.
+   * Set to `0` or `Infinity` to wait indefinitely.
+   */
+  readyTimeoutMs?: number;
+  /**
    * Called when the extension's active account or network changes, or the
    * wallet is locked, while {@link FreighterWalletAdapter.watchWalletChanges}
    * is running (#1078). The adapter's cached public key is already updated.
@@ -142,6 +150,7 @@ export class FreighterWalletAdapter implements WalletAdapter {
   private pubKey: string | null;
   public networkPassphrase: string | undefined;
   private readonly signTimeoutMs: number;
+  private readonly readyTimeoutMs: number;
   private readonly walletChangeListeners = new Set<(change: FreighterWalletChange) => void>();
   private readonly accountListeners = new Set<FreighterAccountChangeListener>();
   private readonly networkListeners = new Set<FreighterNetworkChangeListener>();
@@ -157,6 +166,7 @@ export class FreighterWalletAdapter implements WalletAdapter {
     this.pubKey = options.publicKey ?? null;
     this.networkPassphrase = options.networkPassphrase;
     this.signTimeoutMs = options.signTimeoutMs ?? DEFAULT_FREIGHTER_SIGN_TIMEOUT_MS;
+    this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_FREIGHTER_READY_TIMEOUT_MS;
     if (options.onWalletChange) this.walletChangeListeners.add(options.onWalletChange);
     if (options.onAccountChange) this.accountListeners.add(options.onAccountChange);
     if (options.onNetworkChange) this.networkListeners.add(options.onNetworkChange);
@@ -464,12 +474,18 @@ export class FreighterWalletAdapter implements WalletAdapter {
 
   /**
    * Returns the Stellar public key / G-address of the active account.
+   *
+   * @throws {WalletTimeoutError} if the extension does not respond within
+   *   {@link FreighterWalletAdapterOptions.readyTimeoutMs}.
    */
   async getPublicKey(): Promise<string> {
     if (this.pubKey) {
       return this.pubKey;
     }
+    return withWalletTimeout(this.resolvePublicKey(), this.readyTimeoutMs);
+  }
 
+  private async resolvePublicKey(): Promise<string> {
     const client = this.getClient();
     let key: string | undefined;
 
@@ -508,8 +524,16 @@ export class FreighterWalletAdapter implements WalletAdapter {
 
   /**
    * Connects to Freighter by requesting access from the extension.
+   *
+   * @throws {WalletTimeoutError} if the extension is locked or slow to inject
+   *   and does not respond within
+   *   {@link FreighterWalletAdapterOptions.readyTimeoutMs}.
    */
   async connect(): Promise<string> {
+    return withWalletTimeout(this.resolveConnect(), this.readyTimeoutMs);
+  }
+
+  private async resolveConnect(): Promise<string> {
     const client = this.getClient();
 
     let key: string | undefined;
