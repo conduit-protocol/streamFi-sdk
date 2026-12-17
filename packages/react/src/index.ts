@@ -193,7 +193,7 @@ export type {
   UseStreamSearchResult,
 } from "./hooks/useStreamSearch.js";
 export { useStreamEvents } from "./hooks/useStreamEvents.js";
-export { useTokenAllowance } from "./hooks/useTokenAllowance.js";
+export { hasSufficientAllowance, useTokenAllowance } from "./hooks/useTokenAllowance.js";
 export type {
   ApproveTokenAllowanceFn,
   ApproveInfiniteTokenAllowanceFn,

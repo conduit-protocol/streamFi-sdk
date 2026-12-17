@@ -10,24 +10,31 @@
 import { ConduitClient } from '../src/index.js';
 import { Keypair }        from '@stellar/stellar-sdk';
 
-const secret          = process.env['STELLAR_SECRET'];
-const factoryAddress  = process.env['FACTORY_ADDRESS'];
+const secret = process.env['STELLAR_SECRET'];
+const factoryAddress = process.env['FACTORY_ADDRESS'];
 
-if (!secret) {
-  console.error('Set STELLAR_SECRET environment variable.');
-  process.exit(1);
-}
-if (!factoryAddress) {
-  console.error('Set FACTORY_ADDRESS environment variable (DripFactory contract ID for testnet).');
-  process.exit(1);
+function requireEnv(name: string, value: string | undefined): string {
+  if (!value) throw new Error(`Missing ${name}`);
+  return value;
 }
 
-const keypair = Keypair.fromSecret(secret);
+let validatedSecret: string;
+let validatedFactoryAddress: string;
+try {
+  validatedSecret = requireEnv('STELLAR_SECRET', secret);
+  validatedFactoryAddress = requireEnv('FACTORY_ADDRESS', factoryAddress);
+} catch (error) {
+  console.error(`Configuration error: ${(error as Error).message}`);
+  console.error('Usage: STELLAR_SECRET=S... FACTORY_ADDRESS=C... npx tsx examples/create-stream.ts');
+  process.exit(1);
+}
+
+const keypair = Keypair.fromSecret(validatedSecret);
 
 const client = new ConduitClient({
   network: 'testnet',
   keypair,
-  factoryAddress,
+  factoryAddress: validatedFactoryAddress,
 });
 
 async function main() {

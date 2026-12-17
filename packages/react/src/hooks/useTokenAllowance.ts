@@ -13,6 +13,12 @@ export type ApproveInfiniteTokenAllowanceFn = (
   expirationLedger: number,
 ) => Promise<string>;
 
+/** Return whether a live allowance covers the requested amount. */
+export function hasSufficientAllowance(allowance: bigint | null | undefined, targetAmount: bigint | string): boolean {
+  if (allowance === null || allowance === undefined) return false;
+  return allowance >= BigInt(targetAmount);
+}
+
 export interface UseTokenAllowanceResult {
   allowance: bigint | null;
   loading: boolean;
@@ -22,6 +28,7 @@ export interface UseTokenAllowanceResult {
   approve: ApproveTokenAllowanceFn;
   approveInfinite: ApproveInfiniteTokenAllowanceFn;
   checkAndApprove: (amount: bigint | string, expirationLedger?: number) => Promise<string | null>;
+  hasSufficientAllowance: (targetAmount: bigint | string) => boolean;
   refetch: () => void;
   reset: () => void;
 }
@@ -166,7 +173,7 @@ export function useTokenAllowance(
   const checkAndApprove = useCallback(
     async (amount: bigint | string, expirationLedger = 0) => {
       const parsedAmount = BigInt(amount);
-      if (allowance !== null && allowance >= parsedAmount) {
+      if (hasSufficientAllowance(allowance, parsedAmount)) {
         return null;
       }
       return approve(parsedAmount, expirationLedger);
@@ -183,5 +190,13 @@ export function useTokenAllowance(
     setTxHash(null);
   }, []);
 
-  return { allowance, loading, isPending, error, txHash, approve, approveInfinite, checkAndApprove, refetch, reset };
+  const allowanceIsSufficient = useCallback(
+    (targetAmount: bigint | string) => hasSufficientAllowance(allowance, targetAmount),
+    [allowance],
+  );
+
+  return {
+    allowance, loading, isPending, error, txHash, approve, approveInfinite, checkAndApprove,
+    hasSufficientAllowance: allowanceIsSufficient, refetch, reset,
+  };
 }

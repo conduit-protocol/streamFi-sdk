@@ -55,17 +55,6 @@ export function useCircuitState(
     return unsubscribe;
   }, [scope]);
 
-  // Handle transition from open to half-open when cooldown expires
-  useEffect(() => {
-    if (status.state === 'open' && status.cooldownUntil) {
-      const remainingMs = Math.max(0, status.cooldownUntil - Date.now());
-      const timer = setTimeout(() => {
-        setStatus(getCircuitState(scope));
-      }, remainingMs);
-      return () => clearTimeout(timer);
-    }
-  }, [status.state, status.cooldownUntil, scope]);
-
   // Auto-reset heartbeat probe when in half-open state
   useEffect(() => {
     if (status.state !== 'half-open' || options?.autoReset === false) {

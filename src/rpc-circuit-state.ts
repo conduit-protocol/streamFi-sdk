@@ -30,6 +30,7 @@ interface CircuitEntry extends CircuitStatus {
 }
 
 const circuits = new Map<string, CircuitEntry>();
+const cooldownTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 // #769 — Subscription mechanism so React hooks can react to state changes
 // instead of polling getCircuitState on an interval.
@@ -44,6 +45,21 @@ function notifyListeners(scope: string, state: CircuitStatus): void {
       // Listener errors must not break circuit state management.
     }
   }
+}
+
+function scheduleHalfOpen(scope: string, cooldownUntil: number): void {
+  const previous = cooldownTimers.get(scope);
+  if (previous) clearTimeout(previous);
+  const timer = setTimeout(() => {
+    cooldownTimers.delete(scope);
+    const entry = circuits.get(scope);
+    if (!entry || entry.state !== 'open' || !entry.cooldownUntil || Date.now() < entry.cooldownUntil) return;
+    entry.state = 'half-open';
+    const status = getCircuitState(scope);
+    notifyListeners(scope, status);
+    emitTransition(scope, 'open', 'half-open');
+  }, Math.max(0, cooldownUntil - Date.now()));
+  cooldownTimers.set(scope, timer);
 }
 
 /**
@@ -277,6 +293,7 @@ export function getCircuitState(scope: string): CircuitStatus {
 
   // Auto-transition from 'open' to 'half-open' after cooldown
   if (entry.state === 'open' && entry.cooldownUntil && Date.now() >= entry.cooldownUntil) {
+    cooldownTimers.delete(scope);
     entry.state = 'half-open';
     const status = {
       state: entry.state,
@@ -371,6 +388,7 @@ export function recordFailure(
     notifyListeners(scope, getCircuitState(scope));
     emitTransition(scope, previousState, entry.state);
   }
+  if (entry.state === 'open' && entry.cooldownUntil) scheduleHalfOpen(scope, entry.cooldownUntil);
 }
 
 /**
@@ -381,6 +399,9 @@ export function resetCircuit(scope: string): void {
   const previousState = hadEntry ? getCircuitState(scope).state : 'closed';
   circuits.delete(scope);
   if (hadEntry) {
+    const timer = cooldownTimers.get(scope);
+    if (timer) clearTimeout(timer);
+    cooldownTimers.delete(scope);
     notifyListeners(scope, getCircuitState(scope));
     emitTransition(scope, previousState, 'closed');
   }

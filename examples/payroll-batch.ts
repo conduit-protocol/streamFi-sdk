@@ -34,6 +34,9 @@ async function main() {
   const durationSeconds = 30 * 24 * 60 * 60;
   const endTime = startTime + durationSeconds;
 
+  // A deterministic key makes retries safe for the payroll processor: a
+  // previously submitted chunk can be recognised instead of duplicated.
+  const idempotencyKey = `payroll-${startTime}`;
   const operations = payroll.map((employee) => {
     const ratePerSecond = employee.amount / BigInt(durationSeconds);
 
@@ -48,8 +51,13 @@ async function main() {
       .toBatchOperation();
   });
 
+  const idempotentOperations = operations.map((operation, index) => ({
+    ...operation,
+    params: { ...operation.params, idempotencyKey: `${idempotencyKey}-${index}` },
+  }));
+
   const batcher = new ConduitBatcher();
-  const result = await batcher.executeAsync(operations, {
+  const result = await batcher.executeAsync(idempotentOperations, {
     context: {
       network: 'testnet',
       networkPassphrase: 'Test SDF Network ; September 2015',
