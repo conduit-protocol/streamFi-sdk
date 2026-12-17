@@ -4,6 +4,8 @@ export interface EndpointHealth {
   url: string;
   connected: boolean;
   latencyMs: number | null;
+  p50: number | null;
+  p95: number | null;
   packetLossRate: number;
   samples: number;
   successes: number;
@@ -17,6 +19,8 @@ export interface EndpointHealth {
 export interface RelayerHealth {
   connected: boolean;
   latencyMs: number | null;
+  p50: number | null;
+  p95: number | null;
   packetLossRate: number;
   samples: number;
   successes: number;
@@ -92,11 +96,14 @@ function snapshot(key: string, url: string): EndpointHealth {
             successes.length) *
             100,
         ) / 100;
+  const probeDurations = successes.map((sample) => sample.durationMs);
 
   return {
     url,
     connected,
     latencyMs,
+    p50: successes.length === 0 ? null : percentile(probeDurations, 50),
+    p95: successes.length === 0 ? null : percentile(probeDurations, 95),
     packetLossRate: recent.length === 0 ? 0 : failures / recent.length,
     samples: recent.length,
     successes: successes.length,

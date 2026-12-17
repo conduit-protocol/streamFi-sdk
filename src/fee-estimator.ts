@@ -318,6 +318,14 @@ export interface FeeEstimateOptions {
   args?: unknown[];
 }
 
+/** Itemized fee estimate for inclusion and Soroban resource costs. */
+export interface FeeBreakdown {
+  totalFee: bigint;
+  baseFee: bigint;
+  resourceFee: bigint;
+  recommendedBufferBps: number;
+}
+
 /**
  * Estimates Soroban fees with caching and fallback behavior.
  * Represents all fees as bigint stroops to maintain precision and avoid IEEE-754 rounding errors.
@@ -565,6 +573,30 @@ export class FeeEstimator {
    */
   getBaseFee(): bigint {
     return this.baseFee;
+  }
+
+  /**
+   * Build an itemized fee breakdown.
+   * Passing one value treats it as `resourceFee`; passing two values sets
+   * both `baseFee` and `resourceFee` explicitly.
+   */
+  getFeeBreakdown(resourceFee: bigint): FeeBreakdown;
+  getFeeBreakdown(baseFee: bigint, resourceFee: bigint): FeeBreakdown;
+  getFeeBreakdown(baseFeeOrResourceFee: bigint, resourceFeeArg?: bigint): FeeBreakdown {
+    if (typeof baseFeeOrResourceFee !== 'bigint') {
+      throw new Error('Fee breakdown values must be bigint stroops');
+    }
+    const baseFee = resourceFeeArg === undefined ? this.baseFee : baseFeeOrResourceFee;
+    const resourceFee = resourceFeeArg === undefined ? baseFeeOrResourceFee : resourceFeeArg;
+    if (baseFee < 0n || resourceFee < 0n) {
+      throw new Error('Fee breakdown values must be non-negative');
+    }
+    return {
+      totalFee: baseFee + resourceFee,
+      baseFee,
+      resourceFee,
+      recommendedBufferBps: Math.round((this.feeMultiplier - 1) * 10_000),
+    };
   }
 
   /** Record the operation count (and optionally the fee) of a recent ledger. */

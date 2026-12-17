@@ -224,6 +224,14 @@ export function onCircuitChange(listener: CircuitListener): () => void {
 }
 
 /**
+ * Subscribe to circuit state transitions across all RPC scopes.
+ * Returns an unsubscribe function.
+ */
+export function onStateChange(listener: CircuitListener): () => void {
+  return onCircuitChange(listener);
+}
+
+/**
  * Subscribe to circuit state changes for a specific scope. Returns an
  * unsubscribe function. The callback is invoked only when the circuit's
  * state actually transitions (e.g. closed -> open), not on every call.
