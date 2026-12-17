@@ -16,9 +16,16 @@ export interface StreamRowValidationError {
   message: string;
 }
 
+export interface StreamRowWarning {
+  row: number;
+  field: keyof CsvStreamRow;
+  message: string;
+}
+
 export interface UseBatchCreateStreamValidationResult {
   validate: (rows: CsvStreamRow[]) => StreamConfig[];
   errors: StreamRowValidationError[];
+  warnings: StreamRowWarning[];
   isValid: boolean;
   reset: () => void;
 }
@@ -46,12 +53,18 @@ function parsePositiveInt(value: string): number | null {
  */
 export function useBatchCreateStreamValidation(): UseBatchCreateStreamValidationResult {
   const [errors, setErrors] = useState<StreamRowValidationError[]>([]);
+  const [warnings, setWarnings] = useState<StreamRowWarning[]>([]);
 
-  const reset = useCallback(() => setErrors([]), []);
+  const reset = useCallback(() => {
+    setErrors([]);
+    setWarnings([]);
+  }, []);
 
   const validate = useCallback((rows: CsvStreamRow[]): StreamConfig[] => {
     const errs: StreamRowValidationError[] = [];
+    const warns: StreamRowWarning[] = [];
     const configs: StreamConfig[] = [];
+    const seen = new Map<string, number>();
 
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
@@ -87,6 +100,20 @@ export function useBatchCreateStreamValidation(): UseBatchCreateStreamValidation
         rowValid = false;
       }
 
+      if (row.recipient && amount !== null && startTime !== null && endTime !== null) {
+        const key = `${row.recipient}|${amount.toString()}|${startTime}|${endTime}`;
+        const firstRow = seen.get(key);
+        if (firstRow !== undefined) {
+          warns.push({
+            row: i,
+            field: 'recipient',
+            message: `Duplicate of row ${firstRow} (same recipient, amount, startTime, endTime)`,
+          });
+        } else {
+          seen.set(key, i);
+        }
+      }
+
       if (rowValid && amount !== null && startTime !== null && endTime !== null) {
         const durationSecs = endTime - startTime;
         configs.push({
@@ -101,8 +128,9 @@ export function useBatchCreateStreamValidation(): UseBatchCreateStreamValidation
     }
 
     setErrors(errs);
+    setWarnings(warns);
     return configs;
   }, []);
 
-  return { validate, errors, isValid: errors.length === 0, reset };
+  return { validate, errors, warnings, isValid: errors.length === 0, reset };
 }
