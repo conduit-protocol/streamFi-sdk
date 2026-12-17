@@ -24,6 +24,14 @@ export type { HorizonResultCodes } from '../errors.js';
 export type MappedErrorHandler = (error: Error) => void;
 export type ErrorMessageTypeMap = Record<string, ConduitContract>;
 
+/** Relayer diagnostic metadata preserved on mapped errors. */
+export interface RelayerErrorDiagnostics {
+  /** Original relayer error code from the WebSocket error frame. */
+  relayerCode?: unknown;
+  /** Correlation id the relayer assigned to the failing request. */
+  requestId?: unknown;
+}
+
 export interface ErrorMapperOptions {
   errorMessageTypes?: ErrorMessageTypeMap;
 }
@@ -93,7 +101,17 @@ export class ErrorMapper {
     const contract = this.errorMessageTypes[type];
     if (!contract) return;
 
-    const mapped = ConduitError.fromContractError(contract, msg.payload);
+    const mapped = ConduitError.fromContractError(contract, msg.payload) as
+      ConduitError & RelayerErrorDiagnostics;
+
+    // Keep the relayer's original code and correlation id on the mapped error
+    // so support tickets can reference the server-side frame.
+    const frame = msg as WebSocketMessage & RelayerErrorDiagnostics;
+    const payload = msg.payload as RelayerErrorDiagnostics & { code?: unknown };
+    const relayerCode = payload.relayerCode ?? payload.code ?? frame.relayerCode;
+    const requestId = payload.requestId ?? frame.requestId;
+    if (relayerCode !== undefined) mapped.relayerCode = relayerCode;
+    if (requestId !== undefined) mapped.requestId = requestId;
 
     // Re-check disposal after mapping: dispose() may have run while this
     // callback was pending, and state shouldn't mutate after teardown.
