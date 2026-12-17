@@ -905,6 +905,7 @@ export interface FeeEstimate {
   resourceFee: bigint;
   baseFee: bigint;
   instructions: bigint;
+  recommendedBufferBps: number;
 }
 
 export type StreamOperationType =

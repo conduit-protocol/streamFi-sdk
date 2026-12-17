@@ -1947,6 +1947,7 @@ export class StreamsModule {
       resourceFee,
       baseFee: BigInt(BASE_FEE),
       instructions: cpuInstructions,
+      recommendedBufferBps: this.feeEstimator.getFeeBreakdown(resourceFee).recommendedBufferBps,
     };
     this.feeEstimateCache.set(cacheKey, { estimate, fetchedAt: Date.now() });
     return estimate;

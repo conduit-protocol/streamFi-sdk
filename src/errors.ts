@@ -821,10 +821,12 @@ export class RateLimitError extends StreamFiError {
   static fromRpcError(raw: unknown): RateLimitError | RpcServiceUnavailableError | null {
     if (raw instanceof RateLimitError) return raw;
     if (!raw || typeof raw !== 'object') return null;
-
     const response = (raw as { response?: { status?: number; headers?: Record<string, unknown> } }).response;
     if (response?.status === 429) {
-      const retryAfterHeader = response.headers?.['retry-after'];
+      const retryAfterHeader =
+        response.headers?.['retry-after'] ??
+        response.headers?.['Retry-After'] ??
+        response.headers?.['Retry-after'];
       const retryAfterMs = RateLimitError.parseRetryAfterMs(retryAfterHeader);
       return new RateLimitError(
         `RPC node rate limit exceeded (429). Back off and retry against the same endpoint.`,
@@ -834,7 +836,10 @@ export class RateLimitError extends StreamFiError {
     // 502 (bad gateway) means a proxy in front of the node could not reach it,
     // so it is treated like 503: fail over rather than retry the same endpoint (#1171).
     if (response?.status === 502 || response?.status === 503) {
-      const retryAfterHeader = response.headers?.['retry-after'];
+      const retryAfterHeader =
+        response.headers?.['retry-after'] ??
+        response.headers?.['Retry-After'] ??
+        response.headers?.['Retry-after'];
       const retryAfterMs = RateLimitError.parseRetryAfterMs(retryAfterHeader);
       return new RpcServiceUnavailableError(
         `RPC node service unavailable (${response.status}). The endpoint may be down; consider failing over to a different RPC URL.`,

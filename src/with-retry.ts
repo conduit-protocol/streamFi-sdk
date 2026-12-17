@@ -91,10 +91,14 @@ export async function withRetry<T>(
         throw classified;
       }
 
-      const retryAfterMs = classified instanceof RateLimitError ? classified.retryAfterMs : undefined;
-      const baseWait = retryAfterMs ?? delay;
-      const clampedWait = Math.min(baseWait, maxDelayMs);
-      const waitTime = applyJitter(clampedWait, jitter, prevDelay);
+      const retryAfterMs =
+        classified instanceof RateLimitError ||
+        classified instanceof RpcServiceUnavailableError
+          ? classified.retryAfterMs
+          : undefined;
+      const waitTime = retryAfterMs !== undefined
+        ? retryAfterMs
+        : applyJitter(Math.min(delay, maxDelayMs), jitter, prevDelay);
 
       onRetry?.({ attempt: attempt + 1, delayMs: waitTime, error: classified });
       await sleep(waitTime, signal);

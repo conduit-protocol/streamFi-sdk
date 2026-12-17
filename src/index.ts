@@ -212,6 +212,7 @@ export type {
   DynamicFeeOptions,
   BatchFootprintOptions,
   ResourceEstimate,
+  FeeBreakdown,
 } from "./fee-estimator.js";
 export {
   coalesceAsync,
@@ -357,6 +358,7 @@ export {
   getAllCircuitStates,
   onCircuitChange,
   onCircuitStateChange,
+  onStateChange,
   subscribeCircuitTransitions,
   onStateTransition,
   getCircuitMetrics,
