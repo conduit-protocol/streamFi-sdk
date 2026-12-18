@@ -416,6 +416,129 @@ export function normalizeTransactions(
   return normalized;
 }
 
+/**
+ * Type guard for a fully-normalised {@link TransactionRecord}.
+ */
+export function isTransactionRecord(value: unknown): value is TransactionRecord {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r.id === 'string' &&
+    typeof r.hash === 'string' &&
+    typeof r.streamId === 'string' &&
+    typeof r.kind === 'string' &&
+    typeof r.direction === 'string' &&
+    typeof r.status === 'string' &&
+    typeof r.amount === 'string' &&
+    typeof r.asset === 'string' &&
+    typeof r.counterparty === 'string' &&
+    typeof r.timestamp === 'number' &&
+    Number.isFinite(r.timestamp)
+  );
+}
+
+/**
+ * Maps a heterogeneous stream event record (creation, withdrawal, top-up,
+ * pause, cancel) onto the unified activity model, or returns null when the
+ * shape is not a recognised stream event (#1252).
+ */
+function mapStreamEventRecord(raw: Record<string, unknown>): Partial<TransactionRecord> | null {
+  // CreatedEvent: depositAmount + ratePerSecond
+  if ('depositAmount' in raw && 'ratePerSecond' in raw) {
+    return {
+      kind: 'CREATE',
+      amount: asString(raw['depositAmount'], '0'),
+      asset: asString(raw['token'] ?? raw['asset'], 'XLM'),
+      counterparty: asString(raw['recipient']),
+      timestamp: asTimestamp(raw['startTime'] ?? raw['timestamp']),
+    };
+  }
+  // WithdrawEvent: totalWithdrawn + remaining
+  if ('totalWithdrawn' in raw && 'remaining' in raw) {
+    return {
+      kind: 'WITHDRAW',
+      amount: asString(raw['amount'], '0'),
+      asset: asString(raw['asset'] ?? raw['token'], 'XLM'),
+      counterparty: asString(raw['recipient']),
+      timestamp: asTimestamp(raw['timestamp'] ?? raw['createdAt']),
+    };
+  }
+  // PauseEvent: pausedAt + withdrawable
+  if ('pausedAt' in raw && 'withdrawable' in raw) {
+    return {
+      kind: 'PAUSE',
+      amount: asString(raw['withdrawable'], '0'),
+      asset: asString(raw['asset'] ?? raw['token'], 'XLM'),
+      counterparty: asString(raw['sender']),
+      timestamp: asTimestamp(raw['pausedAt']),
+    };
+  }
+  // CancelEvent: refundAmount + withdrawnSoFar
+  if ('refundAmount' in raw && 'withdrawnSoFar' in raw) {
+    return {
+      kind: 'CANCEL',
+      amount: asString(raw['refundAmount'], '0'),
+      asset: asString(raw['asset'] ?? raw['token'], 'XLM'),
+      counterparty: asString(raw['sender']),
+      timestamp: asTimestamp(raw['timestamp'] ?? raw['createdAt']),
+    };
+  }
+  // StreamTopUpEvent: newBalance + amount + sender (no totalWithdrawn/remaining)
+  if ('newBalance' in raw && 'amount' in raw && 'sender' in raw && !('totalWithdrawn' in raw)) {
+    return {
+      kind: 'TOP_UP',
+      amount: asString(raw['amount'], '0'),
+      asset: asString(raw['asset'] ?? raw['token'], 'XLM'),
+      counterparty: asString(raw['sender']),
+      timestamp: asTimestamp(raw['timestamp'] ?? raw['createdAt']),
+    };
+  }
+  return null;
+}
+
+/**
+ * Turns one stream event record or raw indexer row into a unified
+ * chronological {@link TransactionRecord} activity entry (#1252).
+ *
+ * Accepts creation, withdrawal, top-up, pause, and cancel event shapes as
+ * well as the heterogeneous indexer rows handled by {@link normalizeTransaction}.
+ * Returns `null` for values that cannot be a record.
+ */
+export function normalizeTransactionRecord(
+  raw: unknown,
+  walletAddress?: string,
+): TransactionRecord | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  const record = raw as Record<string, unknown>;
+  const mapped = mapStreamEventRecord(record);
+  if (mapped) {
+    const id = asString(record['id'] ?? record['hash']);
+    const hash = asString(record['hash'] ?? record['txHash'] ?? record['id']);
+    const streamId = asString(record['streamId'] ?? record['stream_id']);
+    const timestamp = mapped.timestamp ?? 0;
+    const kind = mapped.kind ?? 'UNKNOWN';
+    const synthesizedId =
+      id !== '' ? id : hash !== '' ? hash : `${streamId}:${kind}:${timestamp}`;
+    return {
+      id: synthesizedId,
+      hash,
+      streamId,
+      kind,
+      direction:
+        mapped.direction ??
+        deriveTransactionDirection(kind as TransactionKind, asString(walletAddress)),
+      status: asEnum(record['status'], VALID_STATUSES, 'UNKNOWN'),
+      amount: mapped.amount ?? '0',
+      asset: mapped.asset ?? 'XLM',
+      counterparty: mapped.counterparty ?? '',
+      timestamp,
+    };
+  }
+
+  return normalizeTransaction(raw, walletAddress);
+}
+
 // ---------------------------------------------------------------------------
 // Reducer
 // ---------------------------------------------------------------------------

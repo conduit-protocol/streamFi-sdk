@@ -5,6 +5,77 @@ import { AlbedoCancelError, AlbedoInvalidSignatureError } from '../errors.js';
 /** Albedo intent error code for "rejected by the user" (includes closing the popup). */
 const ALBEDO_USER_REJECTED_CODE = -4;
 
+/** Error code for a browser popup blocker intercepting the Albedo window. */
+const POPUP_BLOCKED_CODE = 'WALLET_POPUP_BLOCKED';
+
+/**
+ * Thrown when a browser popup blocker intercepts Albedo's signing window (#1255).
+ * Carries recovery metadata so frontends can prompt the user to allow popups
+ * and retry cleanly.
+ */
+export class WalletPopupBlockedError extends Error {
+  readonly name = 'WalletPopupBlockedError';
+  readonly code = POPUP_BLOCKED_CODE;
+  /** Retry after the user allows popups for this site. */
+  readonly canRetry = true;
+  /** What the user should do to recover. */
+  readonly recoveryAction = 'allow_popups' as const;
+  readonly recoveryHint: string;
+
+  constructor(message?: string) {
+    super(
+      message ??
+        'Albedo popup was blocked by the browser. Allow popups for this site and retry.',
+    );
+    this.recoveryHint =
+      'Allow popups for this site in the browser settings, then retry the wallet request.';
+    Object.setPrototypeOf(this, WalletPopupBlockedError.prototype);
+  }
+}
+
+/**
+ * True when an error indicates the browser blocked a popup or the wallet
+ * window reference was null (#1255).
+ */
+function isPopupBlockedError(err: unknown): boolean {
+  if (!err) return false;
+  const obj = (typeof err === 'object' ? err : {}) as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  const message =
+    typeof obj.message === 'string'
+      ? obj.message
+      : typeof err === 'string'
+        ? err
+        : '';
+  const name = typeof obj.name === 'string' ? obj.name : '';
+  const code = obj.code;
+
+  if (name === 'PopupBlockedError' || name === 'WalletPopupBlockedError') return true;
+  if (
+    code === 'POPUP_BLOCKED' ||
+    code === 'ERR_POPUP_BLOCKED' ||
+    code === POPUP_BLOCKED_CODE
+  ) {
+    return true;
+  }
+  // Null window references (e.g. window.open() returned null).
+  if (
+    /cannot read propert(y|ies) of null/i.test(message) &&
+    /open|window|popup/i.test(message)
+  ) {
+    return true;
+  }
+  if (/null\s*window|window\s*(\.open)?\s*(is\s*)?null/i.test(message)) return true;
+  // Popup-blocker style messages.
+  if (/popup|pop-up|pop up/i.test(message) && /block|intercept|denied|disallow/i.test(message)) {
+    return true;
+  }
+  return false;
+}
+
 /** Byte length of a well-formed Ed25519 signature. */
 const ED25519_SIGNATURE_LENGTH = 64;
 
@@ -67,6 +138,12 @@ async function runIntent<T>(intent: Promise<T>): Promise<T> {
   try {
     return await intent;
   } catch (err) {
+    if (isPopupBlockedError(err)) {
+      const message = (err as { message?: unknown })?.message;
+      throw new WalletPopupBlockedError(
+        typeof message === 'string' && message ? message : undefined,
+      );
+    }
     if (isAlbedoCancellation(err)) {
       const message = (err as { message?: unknown })?.message;
       throw new AlbedoCancelError(typeof message === 'string' && message ? message : undefined);

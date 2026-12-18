@@ -70,6 +70,106 @@ export function asAccountId(value: string): AccountId {
 }
 
 /**
+ * Branded type for Stellar account addresses (G.../M...). Prevents accidentally
+ * passing a ContractId or TxHash where a StellarAddress is expected (#1253).
+ */
+export type StellarAddress = string & { readonly __brand: unique symbol };
+
+/**
+ * Branded type for Soroban contract IDs (C...). Prevents accidentally passing
+ * a StellarAddress or TxHash where a ContractId is expected (#1253).
+ */
+export type ContractId = string & { readonly __brand: unique symbol };
+
+/**
+ * Branded type for transaction hashes. Prevents accidentally passing a
+ * StellarAddress or ContractId where a TxHash is expected (#1253).
+ */
+export type TxHash = string & { readonly __brand: unique symbol };
+
+/**
+ * Type guard to check if a value is a valid StellarAddress (G/M address).
+ */
+export function isStellarAddress(value: unknown): value is StellarAddress {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    (value.startsWith("G") || value.startsWith("M"))
+  );
+}
+
+/**
+ * Type guard to check if a value is a valid ContractId (C address).
+ */
+export function isContractId(value: unknown): value is ContractId {
+  return typeof value === "string" && value.length > 0 && value.startsWith("C");
+}
+
+/**
+ * Type guard to check if a value is a valid TxHash (64-char hex).
+ */
+export function isTxHash(value: unknown): value is TxHash {
+  return typeof value === "string" && /^[0-9a-fA-F]{64}$/.test(value);
+}
+
+/**
+ * Runtime assertion helper for StellarAddress.
+ */
+export function assertStellarAddress(
+  value: unknown,
+  name = "value",
+): asserts value is StellarAddress {
+  if (!isStellarAddress(value)) {
+    throw new TypeError(`Expected ${name} to be a StellarAddress`);
+  }
+}
+
+/**
+ * Runtime assertion helper for ContractId.
+ */
+export function assertContractId(
+  value: unknown,
+  name = "value",
+): asserts value is ContractId {
+  if (!isContractId(value)) {
+    throw new TypeError(`Expected ${name} to be a ContractId`);
+  }
+}
+
+/**
+ * Runtime assertion helper for TxHash.
+ */
+export function assertTxHash(
+  value: unknown,
+  name = "value",
+): asserts value is TxHash {
+  if (!isTxHash(value)) {
+    throw new TypeError(`Expected ${name} to be a TxHash`);
+  }
+}
+
+/**
+ * Helper to cast a string to a StellarAddress. Use only when you are certain the value is a valid address.
+ */
+export function asStellarAddress(value: string): StellarAddress {
+  return value as StellarAddress;
+}
+
+/**
+ * Helper to cast a string to a ContractId. Use only when you are certain the value is a valid contract ID.
+ */
+export function asContractId(value: string): ContractId {
+  return value as ContractId;
+}
+
+/**
+ * Helper to cast a string to a TxHash. Use only when you are certain the value is a valid tx hash.
+ */
+export function asTxHash(value: string): TxHash {
+  return value as TxHash;
+}
+
+/**
  * Branded type for a content-addressed metadata URI attached to a stream
  * (e.g. an `ipfs://<cid>` URI or IPFS gateway URL) describing off-chain
  * attachments such as invoices. Prevents passing an arbitrary string where a
