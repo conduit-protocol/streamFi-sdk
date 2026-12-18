@@ -37,6 +37,20 @@ export interface WalletConnectSessionChange {
   publicKey: string | null;
 }
 
+/**
+ * Minimal synchronous storage used to persist and rehydrate the active session
+ * topic across page reloads (#1256). `localStorage` / `sessionStorage` are
+ * sufficient; any object with the same three methods works.
+ */
+export interface WalletConnectStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+/** Default key under which the active session topic is stored (#1256). */
+export const DEFAULT_WALLETCONNECT_STORAGE_KEY = 'streamfi-walletconnect-session';
+
 export interface WalletConnectSession {
   topic?: string;
   /** Pairing topic used by `core.pairing.ping` when the session ping is unavailable. */
@@ -110,6 +124,13 @@ export interface WalletConnectAdapterOptions {
   pingTimeoutMs?: number;
   /** Consecutive missed pings that end the session. Default {@link DEFAULT_WALLETCONNECT_MAX_MISSED_PINGS}. */
   maxMissedPings?: number;
+  /**
+   * Optional storage used to persist the active session topic and rehydrate it
+   * after a page reload (#1256), so mobile wallets do not need a fresh QR scan.
+   */
+  storage?: WalletConnectStorage;
+  /** Key used with {@link WalletConnectAdapterOptions.storage}. */
+  storageKey?: string;
 }
 
 /** Payload passed to `onDisconnect` (#918). */
@@ -145,6 +166,8 @@ export class WalletConnectAdapter implements WalletAdapter {
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private pingInFlight = false;
   private missedPings = 0;
+  private readonly storage: WalletConnectStorage | undefined;
+  private readonly storageKey: string;
 
   constructor(options: WalletConnectAdapterOptions = {}) {
     this.projectId = options.projectId;
@@ -173,10 +196,64 @@ export class WalletConnectAdapter implements WalletAdapter {
     this.pingIntervalMs = options.pingIntervalMs ?? 0;
     this.pingTimeoutMs = options.pingTimeoutMs ?? DEFAULT_WALLETCONNECT_PING_TIMEOUT_MS;
     this.maxMissedPings = Math.max(1, options.maxMissedPings ?? DEFAULT_WALLETCONNECT_MAX_MISSED_PINGS);
+    this.storage = options.storage;
+    this.storageKey = options.storageKey ?? DEFAULT_WALLETCONNECT_STORAGE_KEY;
     if (options.onDisconnect) this.disconnectListeners.add(options.onDisconnect);
     if (this.session) {
       this.attachSessionListeners();
       this.startSessionWatchdog();
+      this.persistSession();
+    } else {
+      this.restoreSession();
+    }
+  }
+
+  /** Persist the active session topic so it can be rehydrated after a reload (#1256). */
+  private persistSession(): void {
+    if (!this.storage) return;
+    const topic = this.session?.topic;
+    if (!topic) {
+      this.clearPersistedSession();
+      return;
+    }
+    const account = this.getPublicKeyFromSession() ?? undefined;
+    try {
+      this.storage.setItem(
+        this.storageKey,
+        JSON.stringify({ topic, account: account ?? null }),
+      );
+    } catch {
+      // Storage may be unavailable (private mode, quota); persistence is best-effort.
+    }
+  }
+
+  /** Drop the persisted session topic (#1256). */
+  private clearPersistedSession(): void {
+    if (!this.storage) return;
+    try {
+      this.storage.removeItem(this.storageKey);
+    } catch {
+      // Best-effort.
+    }
+  }
+
+  /**
+   * Rehydrate a previously persisted session topic (#1256) when no session was
+   * passed to the constructor, so the adapter reports connected without a QR scan.
+   */
+  private restoreSession(): void {
+    if (!this.storage || this.session) return;
+    try {
+      const raw = this.storage.getItem(this.storageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { topic?: unknown; account?: unknown };
+      if (!parsed || typeof parsed.topic !== 'string' || !parsed.topic) return;
+      const account = typeof parsed.account === 'string' && parsed.account ? parsed.account : undefined;
+      this.session = { topic: parsed.topic, account: account ?? undefined };
+      this.attachSessionListeners();
+      this.startSessionWatchdog();
+    } catch {
+      // Corrupt or unreadable storage: fall through to a fresh connect.
     }
   }
 
@@ -188,8 +265,10 @@ export class WalletConnectAdapter implements WalletAdapter {
     if (this.session) {
       this.attachSessionListeners();
       this.startSessionWatchdog();
+      this.persistSession();
     } else {
       this.stopSessionWatchdog();
+      this.clearPersistedSession();
     }
   }
 
@@ -268,6 +347,7 @@ export class WalletConnectAdapter implements WalletAdapter {
   private handlePingTimeout(session: WalletConnectSession): void {
     this.stopSessionWatchdog();
     this.session = null;
+    this.clearPersistedSession();
     this.notifySessionChange({ type: 'disconnected', publicKey: null });
     this.notifyDisconnect({ reason: 'ping_timeout', ...(session.topic ? { topic: session.topic } : {}) });
   }
@@ -357,6 +437,7 @@ export class WalletConnectAdapter implements WalletAdapter {
         // The wallet revoked every account: the session is no longer usable.
         this.stopSessionWatchdog();
         this.session = null;
+        this.clearPersistedSession();
         this.notifySessionChange({ type: 'accountsChanged', publicKey: null });
         return;
       }
@@ -370,6 +451,7 @@ export class WalletConnectAdapter implements WalletAdapter {
           stellar: { ...stellar, accounts },
         },
       };
+      this.persistSession();
       this.notifySessionChange({
         type: 'accountsChanged',
         publicKey: this.getPublicKeyFromSession(),
@@ -383,6 +465,7 @@ export class WalletConnectAdapter implements WalletAdapter {
       if (typeof data === 'string' && data !== this.chainId) {
         this.stopSessionWatchdog();
         this.session = null;
+        this.clearPersistedSession();
         this.notifySessionChange({ type: 'chainChanged', publicKey: null });
       }
     }
@@ -395,6 +478,7 @@ export class WalletConnectAdapter implements WalletAdapter {
     const endedTopic = topic ?? this.session.topic;
     this.stopSessionWatchdog();
     this.session = null;
+    this.clearPersistedSession();
     this.notifySessionChange({ type: 'disconnected', publicKey: null });
     this.notifyDisconnect({ reason: 'session_delete', ...(endedTopic ? { topic: endedTopic } : {}) });
   }
@@ -406,6 +490,7 @@ export class WalletConnectAdapter implements WalletAdapter {
     const endedTopic = topic ?? this.session.topic;
     this.stopSessionWatchdog();
     this.session = null;
+    this.clearPersistedSession();
     this.notifySessionChange({ type: 'session_expired', publicKey: null });
     this.notifyDisconnect({ reason: 'session_expire', ...(endedTopic ? { topic: endedTopic } : {}) });
   }
@@ -447,6 +532,7 @@ export class WalletConnectAdapter implements WalletAdapter {
 
     this.attachSessionListeners();
     this.startSessionWatchdog();
+    this.persistSession();
 
     return pubKey;
   }
@@ -553,6 +639,7 @@ export class WalletConnectAdapter implements WalletAdapter {
     } finally {
       this.stopSessionWatchdog();
       this.session = null;
+      this.clearPersistedSession();
       this.detachSessionListeners();
     }
   }

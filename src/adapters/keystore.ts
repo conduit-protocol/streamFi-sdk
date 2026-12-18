@@ -63,6 +63,16 @@ function fromBase64(s: string): Uint8Array {
   return out;
 }
 
+/** Decode base64 and require an exact byte length. Returns null if malformed. */
+function fromBase64Exact(s: string, expectedBytes: number): Uint8Array | null {
+  try {
+    const bytes = fromBase64(s);
+    return bytes.length === expectedBytes ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 async function deriveKey(
   passphrase: string,
   salt: Uint8Array,
@@ -158,22 +168,31 @@ export async function decryptKeystore(
     throw new Error('Invalid or unsupported keystore');
   }
 
+  // Validate cipher parameters before KDF so malformed files fail with a
+  // clear diagnostic instead of an opaque crypto error (#1258).
+  const salt = fromBase64Exact(ks.kdfparams.salt, SALT_BYTES);
+  const iv = fromBase64Exact(ks.cipherparams.iv, IV_BYTES);
+  let ciphertext: Uint8Array | null = null;
+  try {
+    ciphertext = fromBase64(ks.ciphertext);
+  } catch {
+    ciphertext = null;
+  }
+  if (!salt || !iv || !ciphertext || ciphertext.length < 32 + 16) {
+    throw new Error('Invalid keystore: malformed cipher parameters');
+  }
+
   let seed: ArrayBuffer;
   try {
-    const key = await deriveKey(
-      passphrase,
-      fromBase64(ks.kdfparams.salt),
-      ks.kdfparams.iterations,
-      'decrypt',
-    );
+    const key = await deriveKey(passphrase, salt, ks.kdfparams.iterations, 'decrypt');
     seed = await globalThis.crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
-        iv: fromBase64(ks.cipherparams.iv),
+        iv,
         additionalData: new TextEncoder().encode(ks.publicKey),
       },
       key,
-      fromBase64(ks.ciphertext),
+      ciphertext,
     );
   } catch {
     // GCM authentication failure is indistinguishable between a wrong

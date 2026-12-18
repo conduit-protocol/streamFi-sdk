@@ -416,6 +416,11 @@ export class WebSocketRelayer {
         }
         let settled = false;
 
+        // Assign before handlers so flushPendingMessages/send() can see the
+        // socket if a mock (or exotic implementation) opens synchronously
+        // while `onopen` is being attached (#1263).
+        this.ws = ws;
+
         ws.onopen = () => {
           if (settled) return;
           settled = true;
@@ -463,8 +468,6 @@ export class WebSocketRelayer {
             reject(new Error(`WebSocket connection failed: ${this.url}`));
           }
         };
-
-        this.ws = ws;
       } catch (err) {
         reject(err);
       }
