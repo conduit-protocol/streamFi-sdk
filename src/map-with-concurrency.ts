@@ -102,6 +102,50 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
+// #1247: Add settle-all mode returning per-item fulfilled or rejected results
+export type SettledResult<R> =
+  | { status: 'fulfilled'; value: R }
+  | { status: 'rejected'; reason: unknown };
+
+/**
+ * Like {@link mapWithConcurrency}, but returns all results even when some calls
+ * reject (#1247). Matching `Promise.allSettled`, each result is tagged with
+ * `status: 'fulfilled' | 'rejected'` and carries either `value` or `reason`.
+ *
+ * Use this when partial results are still useful — for example, loading a list
+ * of streams where one invalid stream ID shouldn't prevent the rest from rendering.
+ */
+export async function mapWithConcurrencySettled<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+  options: ConcurrencyOptions = {},
+): Promise<SettledResult<R>[]> {
+  const results = new Array<SettledResult<R>>(items.length);
+  const limit = Math.max(1, Math.trunc(concurrency) || 1);
+  const rps = options.requestsPerSecond;
+  const bucket =
+    rps !== undefined && Number.isFinite(rps) && rps > 0 ? createTokenBucket(rps) : undefined;
+  let index = 0;
+
+  async function worker() {
+    while (index < items.length) {
+      const i = index++;
+      if (bucket) await takeToken(bucket);
+      try {
+        const value = await fn(items[i]!);
+        results[i] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[i] = { status: 'rejected', reason };
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
 /** Tuning for {@link mapWithAdaptiveConcurrency}. Every field is optional. */
 export interface AdaptiveConcurrencyOptions {
   /** Number of calls allowed in flight at the start. Default: 2. */

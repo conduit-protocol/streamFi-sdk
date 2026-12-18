@@ -1,4 +1,4 @@
-import { Address, Keypair, SorobanRpc, Transaction, hash, nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import { Address, Keypair, SorobanRpc, Transaction, TransactionBuilder, hash, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import {
   SignatureTimeoutError,
   UserCancelledError,
@@ -216,6 +216,34 @@ export function withPreflightSimulation(
 
 /** Alias of {@link withPreflightSimulation}. */
 export const withSimulationPreflight = withPreflightSimulation;
+
+// #1249: Validate signed XDR transaction hash matches the original unsigned payload
+/**
+ * Validates that a signed transaction XDR matches the original unsigned transaction (#1249).
+ * Prevents signature swapping attacks where a malicious wallet returns a valid
+ * signature for a different transaction.
+ *
+ * @param unsignedTx - The original unsigned transaction
+ * @param signedXdr - The signed transaction XDR returned by the wallet
+ * @throws Error if the transaction hash doesn't match
+ * @returns The parsed signed Transaction for convenience
+ */
+export function validateSignedXdr(unsignedTx: Transaction, signedXdr: string): Transaction {
+  const signedTx = TransactionBuilder.fromXDR(signedXdr, unsignedTx.networkPassphrase) as Transaction;
+  
+  const unsignedHash = unsignedTx.hash().toString('hex');
+  const signedHash = signedTx.hash().toString('hex');
+  
+  if (unsignedHash !== signedHash) {
+    throw new Error(
+      `Signed transaction hash mismatch: wallet returned a signature for a different transaction. ` +
+      `Expected hash ${unsignedHash}, got ${signedHash}. ` +
+      `This could indicate a signature swapping attack or wallet implementation error.`
+    );
+  }
+  
+  return signedTx;
+}
 
 export class KeypairSigner implements Signer {
   constructor(private readonly keypair: Keypair) {}
