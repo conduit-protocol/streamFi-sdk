@@ -20,6 +20,57 @@ export interface HookOptions {
   client?: ConduitClient;
 }
 
+/** Shared option for hooks that poll on an interval. */
+export interface PollingOptions {
+  /**
+   * Pause interval polling while `document.hidden` is true, and resume with an
+   * immediate refresh when the tab becomes visible again. Defaults to `true`.
+   */
+  pauseWhenHidden?: boolean;
+}
+
+type VisibilityDocument = {
+  hidden?: boolean;
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+};
+
+function visibilityDocument(): VisibilityDocument | undefined {
+  return (globalThis as typeof globalThis & { document?: VisibilityDocument }).document;
+}
+
+/**
+ * Tracks document visibility for polling hooks. Returns `false` while
+ * `pauseWhenHidden` is true and the tab is hidden so callers skip their
+ * interval; flipping back to `true` re-runs the polling effect for an
+ * immediate refresh.
+ */
+function usePollingVisibility(pauseWhenHidden: boolean): boolean {
+  const [visible, setVisible] = useState<boolean>(() => {
+    if (!pauseWhenHidden) return true;
+    const doc = visibilityDocument();
+    return doc ? doc.hidden !== true : true;
+  });
+
+  useEffect(() => {
+    if (!pauseWhenHidden) {
+      setVisible(true);
+      return;
+    }
+    const doc = visibilityDocument();
+    if (!doc) return;
+
+    const handleChange = (): void => {
+      setVisible(doc.hidden !== true);
+    };
+    handleChange();
+    doc.addEventListener('visibilitychange', handleChange);
+    return () => doc.removeEventListener('visibilitychange', handleChange);
+  }, [pauseWhenHidden]);
+
+  return !pauseWhenHidden || visible;
+}
+
 // ── 1. useTransferRecipient ──────────────────────────────────────────────────
 
 export interface UseTransferRecipientResult {
@@ -163,7 +214,7 @@ export function useBatchWithdraw(options?: HookOptions): UseBatchWithdrawResult 
 
 // ── 4. useStreamBalance ──────────────────────────────────────────────────────
 
-export interface UseStreamBalanceOptions extends HookOptions {
+export interface UseStreamBalanceOptions extends HookOptions, PollingOptions {
   intervalMs?: number;
   enabled?: boolean;
 }
@@ -181,6 +232,8 @@ export function useStreamBalance(
   const client = useConduitClient(options?.client);
   const intervalMs = options?.intervalMs ?? 5000;
   const enabled = options?.enabled ?? true;
+  const pauseWhenHidden = options?.pauseWhenHidden ?? true;
+  const shouldPoll = usePollingVisibility(pauseWhenHidden);
 
   const [withdrawable, setWithdrawable] = useState<bigint | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(streamId != null && enabled);
@@ -193,6 +246,7 @@ export function useStreamBalance(
       setError(null);
       return;
     }
+    if (!shouldPoll) return;
 
     let isMounted = true;
     setIsLoading(true);
@@ -223,7 +277,7 @@ export function useStreamBalance(
       isMounted = false;
       clearInterval(intervalId);
     };
-  }, [client, streamId, intervalMs, enabled]);
+  }, [client, streamId, intervalMs, enabled, shouldPoll]);
 
   return { withdrawable, isLoading, error };
 }
@@ -251,7 +305,7 @@ export interface StreamMetrics {
   totalWithdrawn: bigint;
 }
 
-export interface UseStreamMetricsOptions extends HookOptions {
+export interface UseStreamMetricsOptions extends HookOptions, PollingOptions {
   /** Polling refresh interval in milliseconds (defaults to 15000ms) */
   refreshIntervalMs?: number;
   /** Whether the polling query is enabled (defaults to true) */
@@ -276,6 +330,8 @@ export function useStreamMetrics(options?: UseStreamMetricsOptions): UseStreamMe
   const client = useConduitClient(options?.client);
   const enabled = options?.enabled ?? true;
   const refreshIntervalMs = options?.refreshIntervalMs ?? 15000;
+  const pauseWhenHidden = options?.pauseWhenHidden ?? true;
+  const shouldPoll = usePollingVisibility(pauseWhenHidden);
 
   const [metrics, setMetrics] = useState<StreamMetrics | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(enabled);
@@ -368,6 +424,7 @@ export function useStreamMetrics(options?: UseStreamMetricsOptions): UseStreamMe
       setError(null);
       return;
     }
+    if (!shouldPoll) return;
 
     let isMounted = true;
     fetchMetrics();
@@ -385,7 +442,7 @@ export function useStreamMetrics(options?: UseStreamMetricsOptions): UseStreamMe
       isMounted = false;
       if (intervalId) clearInterval(intervalId);
     };
-  }, [fetchMetrics, enabled, refreshIntervalMs]);
+  }, [fetchMetrics, enabled, refreshIntervalMs, shouldPoll]);
 
   return {
     metrics,
@@ -397,7 +454,7 @@ export function useStreamMetrics(options?: UseStreamMetricsOptions): UseStreamMe
 }
 // ── useStream (#1091) ────────────────────────────────────────────────────────
 
-export interface UseStreamOptions extends HookOptions {
+export interface UseStreamOptions extends HookOptions, PollingOptions {
   /** How often (ms) the live vested amount ticks. Default 1000. */
   tickMs?: number;
   /** How often (ms) the on-chain stream state is refetched. Default 30_000. */
@@ -431,6 +488,8 @@ export function useStream(
   const tickMs = options?.tickMs ?? 1000;
   const refetchMs = options?.refetchMs ?? 30_000;
   const enabled = options?.enabled ?? true;
+  const pauseWhenHidden = options?.pauseWhenHidden ?? true;
+  const shouldPoll = usePollingVisibility(pauseWhenHidden);
   const active = streamId != null && enabled;
 
   const [stream, setStream] = useState<StreamInfo | null>(null);
@@ -438,6 +497,7 @@ export function useStream(
   const [isLoading, setIsLoading] = useState<boolean>(active);
   const [error, setError] = useState<Error | null>(null);
   const mounted = useRef(true);
+  const activeRefreshRef = useRef<Map<string, Promise<void>>>(new Map());
 
   useEffect(() => {
     mounted.current = true;
@@ -448,17 +508,27 @@ export function useStream(
 
   const refresh = useCallback(async (): Promise<void> => {
     if (streamId == null) return;
-    try {
-      const info = await client.streams.get(streamId);
-      if (mounted.current) {
-        setStream(info);
-        setError(null);
+    const key = String(streamId);
+    const inflight = activeRefreshRef.current.get(key);
+    if (inflight) return inflight;
+
+    const promise = (async (): Promise<void> => {
+      try {
+        const info = await client.streams.get(streamId);
+        if (mounted.current) {
+          setStream(info);
+          setError(null);
+        }
+      } catch (err) {
+        if (mounted.current) setError(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        if (mounted.current) setIsLoading(false);
+        activeRefreshRef.current.delete(key);
       }
-    } catch (err) {
-      if (mounted.current) setError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      if (mounted.current) setIsLoading(false);
-    }
+    })();
+
+    activeRefreshRef.current.set(key, promise);
+    return promise;
   }, [client, streamId]);
 
   useEffect(() => {
@@ -468,11 +538,12 @@ export function useStream(
       setError(null);
       return;
     }
+    if (!shouldPoll) return;
     setIsLoading(true);
     void refresh();
     const refetchId = setInterval(() => void refresh(), refetchMs);
     return () => clearInterval(refetchId);
-  }, [active, refresh, refetchMs]);
+  }, [active, refresh, refetchMs, shouldPoll]);
 
   useEffect(() => {
     if (!active) return;
@@ -823,7 +894,7 @@ function matchesHistoryType(entry: StreamHistoryEntry, type: StreamHistoryType):
   return HISTORY_KINDS[type].includes(entry.kind);
 }
 
-export interface UseStreamHistoryOptions extends HookOptions {
+export interface UseStreamHistoryOptions extends HookOptions, PollingOptions {
   enabled?: boolean;
   /**
    * Background revalidation interval in milliseconds. Defaults to 30,000.
@@ -872,6 +943,7 @@ export function useStreamHistory(
   const enabled = options?.enabled ?? true;
   const refreshIntervalMs = options?.refreshIntervalMs ?? 30_000;
   const revalidateOnFocus = options?.revalidateOnFocus ?? true;
+  const pauseWhenHidden = options?.pauseWhenHidden ?? true;
   const limit = options?.limit ?? 50;
   const types = options?.types;
   const typesKey = types && types.length > 0 ? [...types].sort().join(',') : 'all';
@@ -926,10 +998,40 @@ export function useStreamHistory(
     setAllEntries([]);
     setIsLoading(true);
     void refresh();
-    if (refreshIntervalMs <= 0) return;
-    const intervalId = setInterval(() => void refresh(), refreshIntervalMs);
-    return () => clearInterval(intervalId);
-  }, [active, refresh, refreshIntervalMs]);
+
+    let intervalId: ReturnType<typeof setInterval> | undefined;
+    const startPolling = (): void => {
+      if (refreshIntervalMs <= 0 || intervalId !== undefined) return;
+      intervalId = setInterval(() => void refresh(), refreshIntervalMs);
+    };
+    const stopPolling = (): void => {
+      if (intervalId !== undefined) {
+        clearInterval(intervalId);
+        intervalId = undefined;
+      }
+    };
+
+    const doc = visibilityDocument();
+    const onVisibility = (): void => {
+      if (!pauseWhenHidden || !doc) return;
+      if (doc.hidden === true) {
+        stopPolling();
+      } else {
+        void refresh();
+        startPolling();
+      }
+    };
+
+    if (!pauseWhenHidden || doc?.hidden !== true) {
+      startPolling();
+    }
+    doc?.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      stopPolling();
+      doc?.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [active, refresh, refreshIntervalMs, pauseWhenHidden]);
 
   useEffect(() => {
     if (!active || !revalidateOnFocus) return;

@@ -287,6 +287,13 @@ export function ConduitProvider({ client, children }: ConduitProviderProps): Rea
 export function useConduitClient(customClient?: ConduitClient): ConduitClient {
   const contextClient = useContext(ConduitContext);
   const streamFiCtx = useContext(StreamFiContext);
+
+  if (customClient == null && contextClient == null && streamFiCtx == null) {
+    throw new Error(
+      'StreamFi context not found. Wrap your component in <StreamFiProvider>.',
+    );
+  }
+
   const client = customClient ?? contextClient ?? streamFiCtx?.client;
 
   if (!client) {
@@ -314,6 +321,8 @@ export function useStreamFiClient(): StreamFiContextState {
     );
   }
   return ctx;
+}
+
 // ── StreamFiProvider (#1095) ─────────────────────────────────────────────────
 
 /** Network used by {@link StreamFiProvider} when neither `client` nor `config.network` is given. */
