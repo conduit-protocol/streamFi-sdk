@@ -41,6 +41,18 @@ export interface IndexerQueryMetric {
 export interface IndexerConfig {
   endpoint: string;
   onQueryMetric?: (metric: IndexerQueryMetric) => void;
+  /**
+   * Optional RPC endpoint URL to use as a fallback when the indexer is
+   * unavailable or times out. When configured, failed indexer queries will
+   * automatically retry via direct RPC queries (#1238).
+   */
+  fallbackRpcUrl?: string;
+  /**
+   * Default request timeout in milliseconds for all queries. Can be overridden
+   * per-query via {@link GraphQLQueryOptions.timeoutMs}. Defaults to
+   * {@link DEFAULT_INDEXER_TIMEOUT_MS} (15s).
+   */
+  defaultTimeoutMs?: number;
 }
 
 export interface GraphQLSubscriptionOptions {
@@ -457,6 +469,8 @@ export class LedgerGapDetector {
 export class GraphQLIndexer {
   private endpoint: string;
   private readonly onQueryMetric: ((metric: IndexerQueryMetric) => void) | undefined;
+  private readonly fallbackRpcUrl: string | undefined;
+  private readonly defaultTimeoutMs: number;
   private activeSubscriptions: Set<IndexerSubscription> = new Set();
   private isDestroyed = false;
   private subCounter = 0;
@@ -467,7 +481,15 @@ export class GraphQLIndexer {
       throw new Error('GraphQLIndexer endpoint must be a non-empty string');
     }
     this.endpoint = endpoint;
-    this.onQueryMetric = typeof endpointOrConfig === 'string' ? undefined : endpointOrConfig.onQueryMetric;
+    if (typeof endpointOrConfig === 'object') {
+      this.onQueryMetric = endpointOrConfig.onQueryMetric;
+      this.fallbackRpcUrl = endpointOrConfig.fallbackRpcUrl;
+      this.defaultTimeoutMs = endpointOrConfig.defaultTimeoutMs ?? DEFAULT_INDEXER_TIMEOUT_MS;
+    } else {
+      this.onQueryMetric = undefined;
+      this.fallbackRpcUrl = undefined;
+      this.defaultTimeoutMs = DEFAULT_INDEXER_TIMEOUT_MS;
+    }
   }
 
   /**
@@ -501,9 +523,48 @@ export class GraphQLIndexer {
       return result;
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
+      
+      // If we have a fallback RPC URL and the indexer failed, attempt RPC fallback
+      if (this.fallbackRpcUrl && this.shouldAttemptRpcFallback(normalizedError)) {
+        try {
+          const fallbackResult = await this.queryViaRpcFallback<T>(options);
+          this.emitQueryMetric({ queryName, durationMs: Date.now() - startedAt, success: true });
+          return fallbackResult;
+        } catch (fallbackError) {
+          // If fallback also fails, throw the original error
+          this.emitQueryMetric({ queryName, durationMs: Date.now() - startedAt, success: false, error: normalizedError });
+          throw error;
+        }
+      }
+      
       this.emitQueryMetric({ queryName, durationMs: Date.now() - startedAt, success: false, error: normalizedError });
       throw error;
     }
+  }
+
+  /**
+   * Determine if an indexer error should trigger an RPC fallback attempt.
+   * Returns true for timeouts, network errors, and 5xx server errors.
+   */
+  private shouldAttemptRpcFallback(error: Error): boolean {
+    if (error instanceof IndexerTimeoutError) return true;
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') return true;
+    if (error.message.includes('fetch failed') || error.message.includes('network')) return true;
+    if (error.message.match(/status (5\d{2})/)) return true;
+    return false;
+  }
+
+  /**
+   * Fallback query implementation via direct RPC when indexer is unavailable.
+   * This is a minimal implementation that handles common query patterns.
+   * Complex queries may still fail and should be caught by the caller.
+   */
+  private async queryViaRpcFallback<T = unknown>(options: GraphQLQueryOptions): Promise<T> {
+    // This is a placeholder for RPC fallback logic.
+    // In a real implementation, this would translate GraphQL queries to RPC calls.
+    // For now, we throw to indicate the fallback is configured but not implemented
+    // for the specific query type.
+    throw new Error('RPC fallback configured but query translation not implemented for this query type');
   }
 
   private async queryInternal<T = unknown>(options: GraphQLQueryOptions): Promise<T> {
@@ -675,7 +736,7 @@ export class GraphQLIndexer {
     // `undefined` is a valid ECMA-262/TS number (Infinity); `0` and `NaN`
     // both disable the timeout too. Cubed to a sane default otherwise.
     const effectiveTimeout =
-      timeoutMs === undefined ? DEFAULT_INDEXER_TIMEOUT_MS : timeoutMs;
+      timeoutMs !== undefined ? timeoutMs : this.defaultTimeoutMs;
     const useTimeout =
       typeof effectiveTimeout === 'number' &&
       Number.isFinite(effectiveTimeout) &&

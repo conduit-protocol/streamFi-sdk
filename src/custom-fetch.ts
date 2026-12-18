@@ -15,12 +15,16 @@
 
 import { SorobanRpc } from '@stellar/stellar-sdk';
 
+/** SDK version for User-Agent header (#1244). */
+const SDK_VERSION = '0.2.0';
+
 /** Default per-request timeout for custom-fetch RPC calls (#926). */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 interface Registration {
   fetch: typeof fetch;
   timeoutMs: number;
+  correlationId?: string;
 }
 
 const registry = new Map<string, Registration>();
@@ -249,9 +253,22 @@ async function sendOnce(
     }
   }
 
+  const headers = headerRecord(config);
+  
+  // Add SDK version User-Agent header (#1244)
+  if (!headers['user-agent'] && !headers['User-Agent']) {
+    headers['User-Agent'] = `streamfi-sdk/${SDK_VERSION}`;
+  }
+  
+  // Add correlation ID header if configured (#1244)
+  const registration = registry.get(stripTrailingSlash(url));
+  if (registration?.correlationId && !headers['x-correlation-id'] && !headers['X-Correlation-ID']) {
+    headers['X-Correlation-ID'] = registration.correlationId;
+  }
+
   const init: RequestInit = {
     method: (config.method ?? 'post').toUpperCase(),
-    headers: headerRecord(config),
+    headers,
     signal: controller.signal,
   };
   if (config.data !== undefined) init.body = typeof config.data === 'string' ? config.data : JSON.stringify(config.data);
@@ -303,11 +320,17 @@ function install(): void {
  * Route Soroban RPC requests for `rpcUrl` through `customFetch`. Each request
  * is aborted after `timeoutMs` (default {@link DEFAULT_REQUEST_TIMEOUT_MS});
  * pass `0` to disable the timeout.
+ * 
+ * @param rpcUrl - The RPC endpoint URL to register
+ * @param customFetch - Custom fetch implementation
+ * @param timeoutMs - Request timeout in milliseconds (default 15000)
+ * @param correlationId - Optional correlation ID to include in X-Correlation-ID header (#1244)
  */
 export function registerCustomFetch(
   rpcUrl: string,
   customFetch: typeof fetch,
   timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+  correlationId?: string,
 ): void {
   if (typeof customFetch !== 'function') {
     throw new TypeError('customFetch must be a function');
@@ -316,7 +339,7 @@ export function registerCustomFetch(
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
     throw new RangeError('timeoutMs must be a non-negative finite number');
   }
-  registry.set(stripTrailingSlash(rpcUrl), { fetch: customFetch, timeoutMs });
+  registry.set(stripTrailingSlash(rpcUrl), { fetch: customFetch, timeoutMs, correlationId });
 }
 
 /** Remove a registration made by {@link registerCustomFetch}. Mainly for tests. */

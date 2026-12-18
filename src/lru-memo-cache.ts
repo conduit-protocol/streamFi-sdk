@@ -169,6 +169,29 @@ export class LruMemoCache<K, V> {
     return [...this.store.keys()];
   }
 
+  /**
+   * Returns cache performance telemetry statistics for profiling (#1246).
+   * Includes hit/miss counts and computed hit rate percentage.
+   */
+  getStats(): { hits: number; misses: number; hitRate: number } {
+    const total = this.hits + this.misses;
+    const hitRate = total > 0 ? (this.hits / total) * 100 : 0;
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      hitRate,
+    };
+  }
+
+  /**
+   * Resets hit/miss telemetry counters to zero (#1246).
+   * Does not clear cached entries or eviction/expiration stats.
+   */
+  resetStats(): void {
+    this.hits = 0;
+    this.misses = 0;
+  }
+
   get stats(): CacheStats {
     this.purgeExpired();
     return {
