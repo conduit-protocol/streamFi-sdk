@@ -1,10 +1,10 @@
-import { ConduitClient } from '@conduit-protocol/sdk';
-import { Keypair } from '@stellar/stellar-sdk';
+import { ConduitClient } from "@conduit-protocol/sdk";
+import { Keypair } from "@stellar/stellar-sdk";
 
-function getNetwork(): 'mainnet' | 'testnet' | 'local' {
+function getNetwork(): "mainnet" | "testnet" | "local" {
   const n = process.env.NEXT_PUBLIC_NETWORK;
-  if (n === 'mainnet' || n === 'testnet' || n === 'local') return n;
-  return 'testnet';
+  if (n === "mainnet" || n === "testnet" || n === "local") return n;
+  return "testnet";
 }
 
 function getKeypair(): Keypair | undefined {
@@ -26,18 +26,25 @@ function getFactoryAddress(): string | undefined {
   return process.env.FACTORY_ADDRESS;
 }
 
-let _client: ConduitClient | null = null;
+// Keep the cache on globalThis so Next.js Fast Refresh does not construct a
+// new client (and a new RPC/sequence manager) for every server-module reload.
+// The key is intentionally namespaced to this example and is never exposed to
+// browser code.
+const globalCache = globalThis as typeof globalThis & {
+  __streamFiConduitClient?: ConduitClient | null;
+};
 
 export function getClient(): ConduitClient {
-  if (_client) return _client;
-  _client = new ConduitClient({
+  if (globalCache.__streamFiConduitClient)
+    return globalCache.__streamFiConduitClient;
+  globalCache.__streamFiConduitClient = new ConduitClient({
     network: getNetwork(),
     keypair: getKeypair(),
     factoryAddress: getFactoryAddress(),
   });
-  return _client;
+  return globalCache.__streamFiConduitClient;
 }
 
 export function resetClient(): void {
-  _client = null;
+  globalCache.__streamFiConduitClient = null;
 }
