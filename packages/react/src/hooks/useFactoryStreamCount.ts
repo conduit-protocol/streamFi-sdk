@@ -8,7 +8,7 @@ export interface UseFactoryStreamCountResult {
   refetch: () => void;
 }
 
-export function useFactoryStreamCount(): UseFactoryStreamCountResult {
+export function useFactoryStreamCount(refreshIntervalMs = 30_000): UseFactoryStreamCountResult {
   const { client, isReady } = useStreamFiClient();
   const [count, setCount] = useState<bigint | null>(null);
   const [loading, setLoading] = useState(false);
@@ -51,7 +51,10 @@ export function useFactoryStreamCount(): UseFactoryStreamCountResult {
 
   useEffect(() => {
     fetch();
-  }, [fetch]);
+    if (refreshIntervalMs <= 0) return;
+    const interval = setInterval(fetch, refreshIntervalMs);
+    return () => clearInterval(interval);
+  }, [fetch, refreshIntervalMs]);
 
   return { count, loading, error, refetch: fetch };
 }
