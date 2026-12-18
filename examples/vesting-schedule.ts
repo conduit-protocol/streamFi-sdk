@@ -20,7 +20,14 @@
  *   STELLAR_SECRET=S... FACTORY_ADDRESS=C... npx ts-node examples/vesting-schedule.ts
  */
 
-import { ConduitClient, MIN_STREAM_DURATION_SECONDS, toStroops, fromStroops } from '../src/index.js';
+import {
+  ConduitClient,
+  MIN_STREAM_DURATION_SECONDS,
+  calculateVestedAmount,
+  toStroops,
+  fromStroops,
+} from '../src/index.js';
+import type { StreamInfo } from '../src/types/index.js';
 import { Keypair } from '@stellar/stellar-sdk';
 
 const secret = process.env['STELLAR_SECRET'];
@@ -81,6 +88,46 @@ function createVestingSchedule(params: VestingParams) {
   };
 }
 
+interface SchedulePreviewRow {
+  label: string;
+  timestamp: number;
+  vested: bigint;
+}
+
+/** Preview the cliff and milestone accrual without making an RPC call. */
+function previewVestingSchedule(
+  schedule: ReturnType<typeof createVestingSchedule>,
+): SchedulePreviewRow[] {
+  const totalStroops = toStroops(schedule.depositAmount);
+  const ratePerSecond = totalStroops / BigInt(schedule.vestingDurationSeconds);
+  const previewStream: StreamInfo = {
+    id: 0n,
+    address: '',
+    sender: '',
+    recipient: schedule.recipient,
+    token: schedule.token,
+    ratePerSecond,
+    startTime: schedule.cliffEndTime,
+    endTime: schedule.vestingEndTime,
+    withdrawn: 0n,
+    paused: false,
+    pausedAt: 0,
+    cancelled: false,
+    clawbackEnabled: schedule.clawbackEnabled,
+  };
+  const midpoint = Math.floor((schedule.cliffEndTime + schedule.vestingEndTime) / 2);
+  const milestones: Array<[string, number]> = [
+    ['Cliff unlock', schedule.cliffEndTime],
+    ['50% milestone', midpoint],
+    ['Fully vested', schedule.vestingEndTime],
+  ];
+  return milestones.map(([label, timestamp]) => ({
+    label,
+    timestamp,
+    vested: calculateVestedAmount(previewStream, timestamp * 1000),
+  }));
+}
+
 async function main(): Promise<void> {
   const employee = 'GABC1234EMPLOYEEADDRESS00000000000000000000000000000000';
 
@@ -105,6 +152,15 @@ async function main(): Promise<void> {
 
   try {
     const createParams = createVestingSchedule(vestingParams);
+
+    console.log('\n--- Schedule preview (no transaction) ---');
+    console.table(
+      previewVestingSchedule(createParams).map((row) => ({
+        Milestone: row.label,
+        Time: new Date(row.timestamp * 1000).toISOString(),
+        'Vested XLM': fromStroops(row.vested),
+      })),
+    );
 
     console.log(`\n  Stream details:`);
     console.log(`    Start time:     ${new Date(createParams.startTime * 1000).toISOString()}`);
@@ -187,3 +243,4 @@ main().catch((err) => {
   console.error('Fatal error:', err);
   process.exit(1);
 });
+

@@ -19,6 +19,8 @@ import {
   UnsupportedChainError,
   InsufficientBalanceError,
   MIN_STREAM_DURATION_SECONDS,
+  isTransientRpcError,
+  withRetry,
 } from '../src/index.js';
 import { Keypair } from '@stellar/stellar-sdk';
 
@@ -38,6 +40,15 @@ const client = new ConduitClient({
 });
 
 function handleError(err: unknown): void {
+  // Retryable RPC failures are network conditions, not contract rejections.
+  // They can be retried; rejected transactions must not be replayed blindly.
+  if (isTransientRpcError(err)) {
+    console.error(
+      '⚠️ Transient RPC error; a retry may be safe:',
+      err instanceof Error ? err.message : err,
+    );
+    return;
+  }
   // 1. Unsupported network errors are thrown synchronously at client construction.
   if (err instanceof UnsupportedChainError) {
     console.error(
@@ -116,6 +127,20 @@ function handleError(err: unknown): void {
   console.error(`❌ Unknown error:`, err);
 }
 
+async function retryableRead<T>(operation: () => Promise<T>): Promise<T> {
+  return withRetry(operation, {
+    maxRetries: 3,
+    jitter: 'full',
+    shouldRetry: isTransientRpcError,
+    onRetry: ({ attempt, delayMs, error }) => {
+      console.warn(
+        `RPC read failed (attempt ${attempt}); retrying in ${delayMs}ms:`,
+        error instanceof Error ? error.message : error,
+      );
+    },
+  });
+}
+
 async function main(): Promise<void> {
   const recipient = 'GABC1234RECIPIENTADDRESSEXAMPLE000000000000000000000000';
 
@@ -164,7 +189,7 @@ async function main(): Promise<void> {
   try {
     // Use an invalid stream ID (high entropy random value).
     const fakeStreamId = BigInt('999999999999999999');
-    await client.streams.withdraw(fakeStreamId, 1000n);
+    await retryableRead(() => client.streams.withdrawable(fakeStreamId));
   } catch (err) {
     handleError(err);
   }
@@ -211,3 +236,4 @@ main().catch((err) => {
   console.error('Fatal error:', err);
   process.exit(1);
 });
+

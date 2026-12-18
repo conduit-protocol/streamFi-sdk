@@ -5,6 +5,7 @@ All notable changes are documented here. Format based on [Keep a Changelog](http
 ## [Unreleased]
 
 ### Added
+- Examples now demonstrate typed contract-error discrimination with retryable RPC checks, wallet capability metadata and disposal cleanup, and a local vesting schedule accrual preview (#1304, #1305, #1306).
 - `@streamfi/react`: `useWithdrawableAmount()` interpolates between RPC samples using exact `bigint` arithmetic and caps finite streams at their deposited amount; `useStreamCountdown()` aligns updates to whole-second boundaries and stops at completion; `useStreamList(params, filters)` memoizes client-side status/token filtering; and `useStream()` exposes `patchStream()` for optimistic local updates (#1276, #1275, #1274, #1273).
 - `StreamBuilder.build()` includes the `withMemo()` memo as base64 `Memo` XDR under `memo`, for off-chain reconciliation (for example, an invoice or employee reference). The field is omitted when no memo is set (#1170).
 - `calculateVestedAmount(stream, currentTimestampMs?)` returns the vested amount in stroops with millisecond interpolation, for live animated counters. It is exported from the package root (#1173).
@@ -17,6 +18,7 @@ All notable changes are documented here. Format based on [Keep a Changelog](http
 - `KeypairWalletAdapter.zeroize()` — the canonical name for the existing secret-wiping method (`destroy()` is now kept only as a backwards-compatible alias). Also fixed a latent bug where the wipe silently no-op'd on a secret-key buffer that crossed a realm boundary (e.g. a different VM context): the check now uses `ArrayBuffer.isView` instead of `instanceof Uint8Array`, which holds across realms (#973).
 
 ### Fixed
+- The dashboard example error boundary now offers an in-place retry reset and development-only structured stack details (#1307).
 - HTTP 502 from an RPC endpoint is now classified like 503 (`RpcServiceUnavailableError`), so `ConduitConfig.rpcUrls` fails over to the next endpoint instead of retrying the bad gateway (#1171).
 - `waitForConfirmation()` and the confirmation poll behind `create`/`withdraw`/etc. reject with `AbortError` as soon as the signal aborts, rather than after the poll interval. `clawback()` now forwards its signal to that poll, where it was dropped (#1172).
 - Stream history attributes a cliff-reached event to its recipient (the actor who withdrew), not to an undefined `sender`. The type errors in `src/events.ts` and `src/token.ts` that blocked `npm run build` are resolved.
@@ -172,3 +174,4 @@ All notable changes are documented here. Format based on [Keep a Changelog](http
 - Type definitions: `StreamInfo`, `CreateStreamParams`, `CreateStreamResult`, `ListStreamsParams`, `GovernorConfig`, all event types
 - ESM + CJS dual bundle output via Rollup
 - Unit tests for pure utilities and error handling
+
