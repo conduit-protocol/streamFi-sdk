@@ -65,6 +65,26 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
 
   const { filters, page, loading, error } = state;
 
+  const exportCsv = () => {
+    const escapeCell = (value: string | number): string => `"${String(value).replace(/"/g, '""')}"`;
+    const rows = [
+      ['Date', 'Type', 'Stream', 'Counterparty', 'Amount', 'Asset', 'Direction', 'Status', 'Hash'],
+      ...transactions.map((tx) => [
+        formatTimestamp(tx.timestamp), tx.kind, tx.streamId ? `#${tx.streamId}` : '', tx.counterparty,
+        formatAmount(tx.amount), tx.asset, tx.direction, tx.status, tx.hash,
+      ]),
+    ];
+    const csv = rows.map((row) => row.map((cell) => escapeCell(cell)).join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'streamfi-transactions.csv';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <section
       className={`${styles.container} ${className ?? ''}`}
@@ -107,6 +127,9 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
             disabled={loading}
           >
             {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+          <button type="button" className={styles.button} onClick={exportCsv} disabled={loading || transactions.length === 0}>
+            Export CSV
           </button>
         </div>
       </header>
