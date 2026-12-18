@@ -263,6 +263,8 @@ export class WebSocketRelayer {
   private useBinary: boolean;
   /** Insertion-ordered set of recently processed message ids (#1056). */
   private seenMessageIds: Map<string, true> = new Map();
+  /** Active stream subscriptions by stream id, replayed on reconnect (#1262). */
+  private subscriptions: Map<string, WebSocketMessage> = new Map();
 
   constructor(url: string, options?: WebSocketRelayerOptions) {
     this.url = url;
@@ -427,6 +429,7 @@ export class WebSocketRelayer {
           this.reconnectAttempts = 0;
           this.reconnectExhausted = false;
           this.startHeartbeat();
+          this.replaySubscriptions();
           this.flushPendingMessages();
           this.emitStateChange('connected');
           resolve();
@@ -783,6 +786,39 @@ export class WebSocketRelayer {
     return this.useBinary ? packMessage(message) : JSON.stringify(message);
   }
 
+  /**
+   * Stream id carried by a subscribe/unsubscribe frame: the payload itself when
+   * it is a string, or its `streamId` field (#1262).
+   */
+  private subscriptionStreamId(message: WebSocketMessage): string | null {
+    if (message.type !== 'subscribe' && message.type !== 'unsubscribe') return null;
+    const payload = message.payload;
+    if (typeof payload === 'string') return payload === '' ? null : payload;
+    if (payload !== null && typeof payload === 'object') {
+      const streamId = (payload as { streamId?: unknown }).streamId;
+      if (typeof streamId === 'string' && streamId !== '') return streamId;
+    }
+    return null;
+  }
+
+  /** Remember (or drop) a subscribe frame so it can be replayed after reconnect (#1262). */
+  private trackSubscription(message: WebSocketMessage): void {
+    const streamId = this.subscriptionStreamId(message);
+    if (streamId === null) return;
+    if (message.type === 'unsubscribe') {
+      this.subscriptions.delete(streamId);
+    } else {
+      this.subscriptions.set(streamId, message);
+    }
+  }
+
+  /** Re-send subscribe frames for every active subscription on a fresh socket (#1262). */
+  private replaySubscriptions(): void {
+    for (const frame of this.subscriptions.values()) {
+      this.send(frame).catch(() => {});
+    }
+  }
+
   async send(message: WebSocketMessage): Promise<void> {
     if (this.isDestroyed) {
       throw new Error('WebSocketRelayer has been destroyed');
@@ -815,6 +851,7 @@ export class WebSocketRelayer {
 
       const payload = this.encodeMessage(message);
       this.ws.send(payload);
+      this.trackSubscription(message);
     } finally {
       this.releaseLock();
     }
@@ -863,6 +900,7 @@ export class WebSocketRelayer {
     this.handlers.clear();
     this.stateChangeHandlers.clear();
     this.seenMessageIds.clear();
+    this.subscriptions.clear();
     this.lockQueue = [];
     this.isLocked = false;
   }
