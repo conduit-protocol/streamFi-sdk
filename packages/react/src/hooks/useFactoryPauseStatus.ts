@@ -3,6 +3,8 @@ import { useStreamFiClient } from '../context/useStreamFiClient.js';
 
 export interface UseFactoryPauseStatusResult {
   isPaused: boolean | null;
+  pausedAt: number | null;
+  reason: string | null;
   loading: boolean;
   error: Error | null;
   refetch: () => void;
@@ -11,6 +13,8 @@ export interface UseFactoryPauseStatusResult {
 export function useFactoryPauseStatus(): UseFactoryPauseStatusResult {
   const { client, isReady } = useStreamFiClient();
   const [isPaused, setIsPaused] = useState<boolean | null>(null);
+  const [pausedAt, setPausedAt] = useState<number | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const requestIdRef = useRef(0);
@@ -20,6 +24,8 @@ export function useFactoryPauseStatus(): UseFactoryPauseStatusResult {
 
     if (!isReady || !client) {
       setIsPaused(null);
+      setPausedAt(null);
+      setReason(null);
       setLoading(false);
       setError(null);
       return;
@@ -27,6 +33,8 @@ export function useFactoryPauseStatus(): UseFactoryPauseStatusResult {
 
     if (!client.factory) {
       setIsPaused(null);
+      setPausedAt(null);
+      setReason(null);
       setLoading(false);
       setError(new Error('factoryAddress is not configured on the ConduitClient.'));
       return;
@@ -40,7 +48,20 @@ export function useFactoryPauseStatus(): UseFactoryPauseStatusResult {
       .then((data) => {
         if (requestIdRef.current !== requestId) return;
         setIsPaused(data);
-        setLoading(false);
+        return client.factory
+          .factoryPauseInfo()
+          .then((info) => {
+            if (requestIdRef.current !== requestId) return;
+            setPausedAt(info.pausedAt);
+            setReason(info.reason);
+            setLoading(false);
+          })
+          .catch(() => {
+            if (requestIdRef.current !== requestId) return;
+            setPausedAt(null);
+            setReason(null);
+            setLoading(false);
+          });
       })
       .catch((err: unknown) => {
         if (requestIdRef.current !== requestId) return;
@@ -53,5 +74,5 @@ export function useFactoryPauseStatus(): UseFactoryPauseStatusResult {
     fetch();
   }, [fetch]);
 
-  return { isPaused, loading, error, refetch: fetch };
+  return { isPaused, pausedAt, reason, loading, error, refetch: fetch };
 }

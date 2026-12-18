@@ -12,6 +12,7 @@ import {
   simulateReadOnly,
   scValToU64,
   scValToU32,
+  scValToString,
   NETWORK_PASSPHRASE,
   DEFAULT_RPC,
   DEFAULT_HORIZON,
@@ -631,6 +632,43 @@ export class FactoryModule {
     // TypeScript doesn't narrow the return type of .value() after switch check,
     // so we assert it as boolean since we've verified the variant.
     return val.value() as boolean;
+  }
+
+  /**
+   * Pause metadata (timestamp and reason) reported by the factory.
+   * Fields the contract does not expose resolve to `null`.
+   */
+  async factoryPauseInfo(signal?: AbortSignal): Promise<{ pausedAt: number | null; reason: string | null }> {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const caller = await this._resolveCallerAddress();
+
+    let pausedAt: number | null = null;
+    try {
+      const tx = await buildContractCallTx(
+        this.rpcUrl, this.passphrase, caller,
+        this.factoryId, 'paused_at', [],
+        undefined, undefined, this._txOptions(),
+      );
+      const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+      pausedAt = Number(scValToU64(val));
+    } catch {
+      pausedAt = null;
+    }
+
+    let reason: string | null = null;
+    try {
+      const tx = await buildContractCallTx(
+        this.rpcUrl, this.passphrase, caller,
+        this.factoryId, 'pause_reason', [],
+        undefined, undefined, this._txOptions(),
+      );
+      const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+      reason = scValToString(val);
+    } catch {
+      reason = null;
+    }
+
+    return { pausedAt, reason };
   }
 
   private parseU64Vec(val: xdr.ScVal): bigint[] {

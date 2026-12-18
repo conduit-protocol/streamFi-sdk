@@ -9,6 +9,10 @@ export interface UseEstimateStreamFeeResult {
   refetch: () => void;
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 export function useEstimateStreamFee(
   operation: StreamOperation | null | undefined,
 ): UseEstimateStreamFeeResult {
@@ -17,9 +21,14 @@ export function useEstimateStreamFee(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const requestIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetch = useCallback(() => {
     const requestId = ++requestIdRef.current;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     if (!isReady || !client || !operation) {
       setEstimate(null);
@@ -32,14 +41,14 @@ export function useEstimateStreamFee(
     setError(null);
 
     client.streams
-      .estimateFee(operation)
+      .estimateFee(operation, controller.signal)
       .then((data) => {
         if (requestIdRef.current !== requestId) return;
         setEstimate(data);
         setLoading(false);
       })
       .catch((err: unknown) => {
-        if (requestIdRef.current !== requestId) return;
+        if (requestIdRef.current !== requestId || isAbortError(err) || controller.signal.aborted) return;
         setError(err instanceof Error ? err : new Error(String(err)));
         setLoading(false);
       });
@@ -47,6 +56,9 @@ export function useEstimateStreamFee(
 
   useEffect(() => {
     fetch();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetch]);
 
   return { estimate, loading, error, refetch: fetch };
