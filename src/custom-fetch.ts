@@ -25,6 +25,35 @@ interface Registration {
 
 const registry = new Map<string, Registration>();
 let installed = false;
+/**
+ * Caller AbortSignal for the RPC requests started inside
+ * {@link runWithRequestSignal} (#1216). Read by the axios adapter so
+ * cancelling a `ConduitClient` call aborts the in-flight HTTP request.
+ */
+let boundSignal: AbortSignal | undefined;
+
+/**
+ * Bind `signal` to every custom-fetch RPC request started by `fn` (#1216).
+ * `ConduitClient` wraps public methods that accept `{ signal }` so the
+ * signal reaches the fetch adapter. When several concurrent calls bind
+ * different signals, each call still settles via its own abort listener in
+ * the caller; the bound signal is used for HTTP abort of the most recent
+ * bind (stellar-sdk's shared axios instance has no per-call slot).
+ */
+export async function runWithRequestSignal<T>(
+  signal: AbortSignal | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!signal) return fn();
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  const prev = boundSignal;
+  boundSignal = signal;
+  try {
+    return await fn();
+  } finally {
+    boundSignal = prev;
+  }
+}
 
 /** Minimal slice of the axios request config the adapter reads. */
 interface RequestConfig {
@@ -175,16 +204,27 @@ async function fetchAdapter(config: RequestConfig): Promise<unknown> {
   const registration = registry.get(stripTrailingSlash(url));
   if (!registration) throw new Error(`No custom fetch registered for ${url}`);
 
-  const send = () => sendOnce(config, url, registration.fetch);
-  return isIdempotentRequest(config) ? retryGatewayErrors(send, config.signal) : send();
+  // Per-request AbortSignal from the caller (#1216): abort before any I/O.
+  const callerSignal = config.signal ?? boundSignal;
+  if (callerSignal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  const send = () => sendOnce(config, url, registration.fetch, callerSignal);
+  return isIdempotentRequest(config) ? retryGatewayErrors(send, callerSignal) : send();
 }
 
-async function sendOnce(config: RequestConfig, url: string, customFetch: typeof fetch): Promise<unknown> {
+async function sendOnce(
+  config: RequestConfig,
+  url: string,
+  customFetch: typeof fetch,
+  callerSignal?: AbortSignal,
+): Promise<unknown> {
   const controller = new AbortController();
-  const onCallerAbort = () => controller.abort(config.signal?.reason);
-  if (config.signal) {
-    if (config.signal.aborted) controller.abort(config.signal.reason);
-    else config.signal.addEventListener('abort', onCallerAbort, { once: true });
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason);
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
   }
 
   // Apply timeout via AbortSignal.timeout or manual timer, whichever is available.
@@ -222,7 +262,7 @@ async function sendOnce(config: RequestConfig, url: string, customFetch: typeof 
     res = await customFetch(url, init);
     text = await res.text();
   } finally {
-    config.signal?.removeEventListener('abort', onCallerAbort);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
   }
   const response = {
     // axios's transformResponse parses JSON from a string body.
