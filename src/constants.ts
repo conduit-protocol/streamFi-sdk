@@ -55,7 +55,7 @@ export interface NetworkConfig {
 }
 
 /**
- * Official network configurations (#927). Use these instead of copying RPC
+ * Official network configurations (#927, #1251). Use these instead of copying RPC
  * URLs, passphrases and contract IDs out of the docs:
  *
  *   const { rpcUrl, factoryAddress } = NETWORK_CONFIGS.testnet;
@@ -82,6 +82,25 @@ export const NETWORK_CONFIGS: Readonly<Record<NetworkType, Readonly<NetworkConfi
     factoryAddress: null,
     vaultAddress: null,
   }),
+});
+
+// #1251: Export typed network presets for easy import and type safety
+/** Mainnet RPC endpoint and network passphrase preset (#1251). */
+export const MAINNET_RPC: Readonly<RpcNetworkConfig> = Object.freeze({
+  rpcUrl: NETWORK_CONFIGS.mainnet.rpcUrl,
+  networkPassphrase: NETWORK_CONFIGS.mainnet.networkPassphrase,
+});
+
+/** Testnet RPC endpoint and network passphrase preset (#1251). */
+export const TESTNET_RPC: Readonly<RpcNetworkConfig> = Object.freeze({
+  rpcUrl: NETWORK_CONFIGS.testnet.rpcUrl,
+  networkPassphrase: NETWORK_CONFIGS.testnet.networkPassphrase,
+});
+
+/** Futurenet RPC endpoint and network passphrase preset (#1251). */
+export const FUTURENET_RPC: Readonly<RpcNetworkConfig> = Object.freeze({
+  rpcUrl: NETWORK_CONFIGS.futurenet.rpcUrl,
+  networkPassphrase: NETWORK_CONFIGS.futurenet.networkPassphrase,
 });
 
 /**
