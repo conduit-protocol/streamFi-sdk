@@ -17,10 +17,14 @@ export type CreateBatchStreamsFn = (
 
 export type EstimateTotalBatchCostFn = (configs: StreamConfig[]) => bigint;
 
+export type TotalsByTokenFn = (configs: StreamConfig[]) => Record<string, bigint>;
+
 export interface UseCreateBatchStreamsResult extends UseCreateBatchStreamsState {
   createBatchStreams: CreateBatchStreamsFn;
   /** Total deposit across all configs, in stroops. Pure: does not touch the network or hook state. */
   estimateTotalBatchCost: EstimateTotalBatchCostFn;
+  /** Aggregate deposit totals grouped by token, in stroops. Pure: does not touch the network or hook state. */
+  totalsByToken: TotalsByTokenFn;
   reset: () => void;
 }
 
@@ -33,6 +37,19 @@ export interface UseCreateBatchStreamsResult extends UseCreateBatchStreamsState 
  */
 export const estimateTotalBatchCost: EstimateTotalBatchCostFn = (configs) =>
   configs.reduce((total, config) => total + toStroops(config.depositAmount), 0n);
+
+/**
+ * Sums deposits grouped by token, in stroops, so a UI can verify total
+ * outflow per asset before submitting a multi-recipient payroll batch.
+ *
+ * @example
+ * totalsByToken([{ token: 'USDC', depositAmount: '10' }, { token: 'USDC', depositAmount: '2.5' }]) // { USDC: 1_250_000_000n }
+ */
+export const totalsByToken: TotalsByTokenFn = (configs) =>
+  configs.reduce((acc, config) => {
+    acc[config.token] = (acc[config.token] ?? 0n) + toStroops(config.depositAmount);
+    return acc;
+  }, {} as Record<string, bigint>);
 
 export function useCreateBatchStreams(): UseCreateBatchStreamsResult {
   const { client, isReady } = useStreamFiClient();
@@ -83,5 +100,5 @@ export function useCreateBatchStreams(): UseCreateBatchStreamsResult {
     [client, isReady],
   );
 
-  return { ...state, createBatchStreams, estimateTotalBatchCost, reset };
+  return { ...state, createBatchStreams, estimateTotalBatchCost, totalsByToken, reset };
 }
