@@ -1,11 +1,14 @@
-import { useMemo } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
-import type { StreamHistoryEntry, StreamHistoryPage } from '@conduit-protocol/sdk';
-import { useStreamFiClient } from '../context/useStreamFiClient.js';
+import { useMemo } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import type {
+  StreamHistoryEntry,
+  StreamHistoryPage,
+} from "@conduit-protocol/sdk";
+import { useStreamFiClient } from "../context/useStreamFiClient.js";
 
 export interface UseStreamHistoryInfiniteOptions {
   /** Start by walking forward from the oldest ledger, or backward from the newest. */
-  direction?: 'forward' | 'backward';
+  direction?: "forward" | "backward";
   /** Optional ledger to start from when direction is `forward`. */
   startLedger?: number;
   /** Filter events by type: 'Deposit' (created or top_up), 'Withdraw', or 'Cancel'. */
@@ -27,17 +30,19 @@ export interface UseStreamHistoryInfiniteResult {
 }
 
 /** Event categories accepted by `filterEventTypes`. */
-export type StreamHistoryEventTypeFilter = 'Deposit' | 'Withdraw' | 'Cancel';
+export type StreamHistoryEventTypeFilter = "Deposit" | "Withdraw" | "Cancel";
 
 /** Maps each filter category to the SDK history `kind`s it covers. */
-function mapEventTypeToKinds(eventType: StreamHistoryEventTypeFilter): StreamHistoryEntry['kind'][] {
+function mapEventTypeToKinds(
+  eventType: StreamHistoryEventTypeFilter,
+): StreamHistoryEntry["kind"][] {
   switch (eventType) {
-    case 'Deposit':
-      return ['created', 'top_up'];
-    case 'Withdraw':
-      return ['withdraw'];
-    case 'Cancel':
-      return ['cancel'];
+    case "Deposit":
+      return ["created", "top_up"];
+    case "Withdraw":
+      return ["withdraw"];
+    case "Cancel":
+      return ["cancel"];
   }
 }
 
@@ -79,9 +84,9 @@ export function useStreamHistoryInfinite(
 ): UseStreamHistoryInfiniteResult {
   const { client, isReady, network } = useStreamFiClient();
   const id = streamId === undefined ? undefined : String(streamId);
-  const { direction = 'backward', startLedger, filterEventTypes } = options;
+  const { direction = "backward", startLedger, filterEventTypes } = options;
 
-  const filterKey = filterEventTypes?.join(',') ?? '';
+  const filterKey = filterEventTypes?.join(",") ?? "";
   const query = useInfiniteQuery<
     StreamHistoryPage,
     Error,
@@ -89,47 +94,53 @@ export function useStreamHistoryInfinite(
     readonly unknown[],
     string | number | undefined
   >({
-    queryKey: ['streamfi', 'streamHistory', network, id, pageSize, direction, startLedger, filterKey],
+    queryKey: [
+      "streamfi",
+      "streamHistory",
+      network,
+      id,
+      pageSize,
+      direction,
+      startLedger,
+      filterKey,
+    ],
     queryFn: ({ pageParam }) => {
-      const params: { limit: number; cursor?: string; startLedger?: number } = { limit: pageSize };
+      const params: { limit: number; cursor?: string; startLedger?: number } = {
+        limit: pageSize,
+      };
       if (pageParam !== undefined) {
-        if (typeof pageParam === 'number') {
+        if (typeof pageParam === "number") {
           params.startLedger = pageParam;
         } else {
           params.cursor = pageParam;
         }
-      } else if (direction === 'forward' && startLedger !== undefined) {
+      } else if (direction === "forward" && startLedger !== undefined) {
         params.startLedger = startLedger;
       }
       return client!.streams.getHistory(id!, params);
     },
-    initialPageParam: direction === 'forward' ? (startLedger ?? undefined) : undefined,
+    initialPageParam:
+      direction === "forward" ? (startLedger ?? undefined) : undefined,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     enabled: isReady && !!client && id !== undefined,
   });
 
-  const allowedKinds = useMemo(
-    () => {
-      if (!filterEventTypes || filterEventTypes.length === 0) return null;
-      const kinds = new Set<StreamHistoryEntry['kind']>();
-      for (const eventType of filterEventTypes) {
-        for (const kind of mapEventTypeToKinds(eventType)) {
-          kinds.add(kind);
-        }
+  const allowedKinds = useMemo(() => {
+    if (!filterEventTypes || filterEventTypes.length === 0) return null;
+    const kinds = new Set<StreamHistoryEntry["kind"]>();
+    for (const eventType of filterEventTypes) {
+      for (const kind of mapEventTypeToKinds(eventType)) {
+        kinds.add(kind);
       }
-      return kinds;
-    },
-    [filterEventTypes],
-  );
+    }
+    return kinds;
+  }, [filterEventTypes]);
 
-  const entries = useMemo(
-    () => {
-      const allEntries = query.data?.pages.flatMap((page) => page.entries) ?? [];
-      if (!allowedKinds) return allEntries;
-      return allEntries.filter((entry) => allowedKinds.has(entry.kind));
-    },
-    [query.data, allowedKinds],
-  );
+  const entries = useMemo(() => {
+    const allEntries = query.data?.pages.flatMap((page) => page.entries) ?? [];
+    if (!allowedKinds) return allEntries;
+    return allEntries.filter((entry) => allowedKinds.has(entry.kind));
+  }, [query.data, allowedKinds]);
 
   return {
     entries,

@@ -1,11 +1,13 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { useStreamFiClient } from '../context/useStreamFiClient.js';
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useStreamFiClient } from "../context/useStreamFiClient.js";
 
 export interface UseProtocolFeeBpsResult {
   feeBps: number | null;
   loading: boolean;
   error: Error | null;
   refetch: () => void;
+  /** Return the amount left after deducting the protocol fee (integer units). */
+  netAmountAfterFee: (amount: bigint | string | number) => bigint | null;
 }
 
 export function useProtocolFeeBps(): UseProtocolFeeBpsResult {
@@ -28,7 +30,9 @@ export function useProtocolFeeBps(): UseProtocolFeeBpsResult {
     if (!client.factory) {
       setFeeBps(null);
       setLoading(false);
-      setError(new Error('factoryAddress is not configured on the ConduitClient.'));
+      setError(
+        new Error("factoryAddress is not configured on the ConduitClient."),
+      );
       return;
     }
 
@@ -53,5 +57,25 @@ export function useProtocolFeeBps(): UseProtocolFeeBpsResult {
     fetch();
   }, [fetch]);
 
-  return { feeBps, loading, error, refetch: fetch };
+  const netAmountAfterFee = useCallback(
+    (amount: bigint | string | number) => {
+      if (
+        feeBps === null ||
+        !Number.isInteger(feeBps) ||
+        feeBps < 0 ||
+        feeBps > 10_000
+      )
+        return null;
+      try {
+        const raw = BigInt(amount);
+        if (raw < 0n) return null;
+        return (raw * BigInt(10_000 - feeBps)) / 10_000n;
+      } catch {
+        return null;
+      }
+    },
+    [feeBps],
+  );
+
+  return { feeBps, loading, error, refetch: fetch, netAmountAfterFee };
 }
