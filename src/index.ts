@@ -1,3 +1,5 @@
+/** Runtime SDK version for telemetry and supportability. */
+export const SDK_VERSION = "0.2.0";
 export { ConduitClient } from "./client.js";
 export {
   StreamsModule,

@@ -1,2 +1,31 @@
-export * from './context.js';
+﻿export * from './context.js';
 export * from './hooks.js';
+
+export type {
+  HookOptions,
+  UseTransferRecipientResult,
+  UseFeeEstimateOptions,
+  UseFeeEstimateResult,
+  UseBatchWithdrawResult,
+  UseStreamBalanceOptions,
+  UseStreamBalanceResult,
+  StreamMetrics,
+  UseStreamMetricsOptions,
+  UseStreamMetricsResult,
+  UseStreamOptions,
+  UseStreamResult,
+  UseStreamEventsOptions,
+  UseStreamEventsResult,
+  UseWalletOptions,
+  UseWalletResult,
+  BatchStatus,
+  BatchProgress,
+  UseBatchStreamsResult,
+  StreamHistoryType,
+  UseStreamHistoryOptions,
+  UseStreamHistoryResult,
+  UseEstimatedFeeOptions,
+  UseEstimatedFeeResult,
+  UseClaimableBalanceOptions,
+  UseClaimableBalanceResult,
+} from './hooks.js';
