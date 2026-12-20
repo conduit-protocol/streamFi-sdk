@@ -231,11 +231,13 @@ async function sendOnce(
     else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
   }
 
-  // Apply timeout via AbortSignal.timeout or manual timer, whichever is available.
+  // Apply the per-registration timeout (registerCustomFetch timeoutMs) via AbortSignal.timeout.
+  const registration = registry.get(stripTrailingSlash(url));
+  const timeoutMs = registration?.timeoutMs ?? 0;
   let timeoutSignal: AbortSignal | undefined;
-  if (config.timeout && config.timeout > 0) {
+  if (timeoutMs > 0) {
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-      timeoutSignal = AbortSignal.timeout(config.timeout);
+      timeoutSignal = AbortSignal.timeout(timeoutMs);
     }
   }
 
@@ -261,7 +263,6 @@ async function sendOnce(
   }
   
   // Add correlation ID header if configured (#1244)
-  const registration = registry.get(stripTrailingSlash(url));
   if (registration?.correlationId && !headers['x-correlation-id'] && !headers['X-Correlation-ID']) {
     headers['X-Correlation-ID'] = registration.correlationId;
   }
