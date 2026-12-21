@@ -463,6 +463,13 @@ export interface BatchSubmitOptions {
   dryRun?: boolean;
   /** When true, throws BatchPartiallySubmittedError if any tx fails. Default false. */
   throwOnError?: boolean;
+  /**
+   * Resume a previous batch from a saved result. Only transactions marked as
+   * SKIPPED or ERROR will be retried. SUCCESS and FAILED outcomes are preserved.
+   * Pass the `BatchSubmitResult` from a previous `submitBatch` call to continue
+   * from where it left off.
+   */
+  resumeFrom?: BatchSubmitResult;
 }
 
 const DEFAULT_SUBMIT_POLL_INTERVAL_MS = 1_000;
@@ -502,8 +509,18 @@ export async function submitBatch(
   const maxPollAttempts = options.maxPollAttempts ?? DEFAULT_SUBMIT_MAX_POLL_ATTEMPTS;
   const server = createRpcServer(rpcUrl);
 
-  const outcomes: BatchTxOutcome[] = [];
-  let firstFailureIndex = -1;
+  // If resuming, start with the previous outcomes and preserve SUCCESS/FAILED states.
+  // Only SKIPPED and ERROR transactions will be retried.
+  const outcomes: BatchTxOutcome[] = options.resumeFrom?.outcomes ?? [];
+  let firstFailureIndex = options.resumeFrom?.firstFailureIndex ?? -1;
+  
+  // Build a map of previous outcomes for quick lookup
+  const previousOutcomes = new Map<number, BatchTxOutcome>();
+  if (options.resumeFrom) {
+    for (const outcome of options.resumeFrom.outcomes) {
+      previousOutcomes.set(outcome.index, outcome);
+    }
+  }
 
   function pushOutcome(outcome: BatchTxOutcome) {
     outcomes.push(outcome);
@@ -517,6 +534,24 @@ export async function submitBatch(
   }
 
   for (const built of transactions) {
+    // Check if this transaction was already processed successfully in a previous run
+    const previousOutcome = previousOutcomes.get(built.index);
+    if (previousOutcome) {
+      // Preserve SUCCESS and FAILED states from previous runs
+      if (previousOutcome.status === 'SUCCESS' || previousOutcome.status === 'FAILED') {
+        // Don't re-add to outcomes array if already there
+        if (!outcomes.some(o => o.index === built.index)) {
+          outcomes.push(previousOutcome);
+        }
+        // If it was FAILED and we haven't recorded a firstFailure yet, record it
+        if (previousOutcome.status === 'FAILED' && firstFailureIndex === -1) {
+          firstFailureIndex = built.index;
+        }
+        continue;
+      }
+      // SKIPPED and ERROR transactions will be retried below
+    }
+    
     // Once a failure is recorded, mark all subsequent txs as SKIPPED.
     // Their pre-assigned sequence numbers have a gap below them and would
     // fail with txBAD_SEQ even if submitted.

@@ -288,6 +288,90 @@ console.log('Operations:', result.operations);
 console.log('Transaction XDR:', result.xdr);
 ```
 
+### Resumable Batch Execution
+
+When a batch submission fails partway through (e.g., network error, signing failure, or transaction rejection), you can resume from where it left off rather than resubmitting the entire batch. The `submitBatch` function accepts a `resumeFrom` option that takes the previous result and retries only the transactions that were marked as `SKIPPED` or `ERROR`.
+
+**How it works:**
+- **SUCCESS** transactions are preserved and not resubmitted
+- **FAILED** transactions are preserved (on-chain failures are not retried)
+- **SKIPPED** and **ERROR** transactions are retried in the resume run
+
+```typescript
+import { submitBatch, buildBatchTransactions } from '@conduit-protocol/sdk';
+
+const transactions = await buildBatchTransactions(operations, {
+  contractId: 'C...',
+  sourceAccount: 'G...',
+  rpcUrl: 'https://soroban-testnet.stellar.org',
+  network: 'testnet',
+});
+
+// First attempt
+const firstResult = await submitBatch(transactions, 'https://soroban-testnet.stellar.org', {
+  sign: async (xdr) => wallet.signTransaction(xdr),
+  onProgress: ({ index, method, status }) => {
+    console.log(`Transaction ${index} (${method}): ${status}`);
+  },
+});
+
+if (!firstResult.allSucceeded) {
+  console.log(`Batch partially succeeded. First failure at index ${firstResult.firstFailureIndex}`);
+  
+  // Resume from where we left off
+  const resumeResult = await submitBatch(transactions, 'https://soroban-testnet.stellar.org', {
+    sign: async (xdr) => wallet.signTransaction(xdr),
+    resumeFrom: firstResult, // Pass the previous result
+    onProgress: ({ index, method, status }) => {
+      console.log(`Retrying transaction ${index} (${method}): ${status}`);
+    },
+  });
+  
+  if (resumeResult.allSucceeded) {
+    console.log('All transactions succeeded on resume!');
+  } else {
+    console.log('Some transactions still failed:', resumeResult.outcomes);
+  }
+}
+```
+
+**Progress Callback:**
+
+The `onProgress` callback is invoked each time a transaction reaches a terminal state (`SUCCESS`, `FAILED`, `SKIPPED`, or `ERROR`). This is useful for updating UI progress bars or logging:
+
+```typescript
+const result = await submitBatch(transactions, rpcUrl, {
+  onProgress: ({ index, method, status }) => {
+    updateProgressBar(index, transactions.length);
+    if (status === 'SUCCESS') {
+      console.log(`✓ Transaction ${index} (${method}) confirmed`);
+    } else if (status === 'FAILED') {
+      console.error(`✗ Transaction ${index} (${method}) failed on-chain`);
+    }
+  },
+});
+```
+
+**Partial Failure Reporting:**
+
+The `BatchSubmitResult` includes detailed information about partial failures:
+
+```typescript
+interface BatchSubmitResult {
+  allSucceeded: boolean;              // True only when every transaction succeeded
+  firstFailureIndex: number;          // Index of first failure, or -1 if all succeeded
+  outcomes: BatchTxOutcome[];         // Per-transaction results
+}
+
+interface BatchTxOutcome {
+  index: number;                      // Position in the original batch
+  method: string;                     // Contract method name
+  status: 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'ERROR';
+  txHash?: string;                    // Present when status is SUCCESS
+  error?: string;                     // Present for FAILED, SKIPPED, or ERROR
+}
+```
+
 ---
 
 ## API Reference
