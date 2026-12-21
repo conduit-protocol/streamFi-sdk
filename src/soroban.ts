@@ -186,6 +186,37 @@ export function advanceRpcEndpoint(
   return undefined;
 }
 
+/**
+ * Configure the RPC failover list from an array of URLs (#1340).
+ *
+ * Registers a failover group so that calls through the first URL automatically
+ * rotate to the next healthy endpoint after `failureThreshold` consecutive
+ * timeouts or on an HTTP 5xx / network error.
+ *
+ * Returns the primary (first) URL to use as `rpcUrl` in subsequent SDK calls,
+ * or `undefined` when `urls` is empty.
+ *
+ * @param urls             - Ordered list of Soroban RPC URLs to try.
+ * @param failureThreshold - Consecutive timeout/5xx errors before rotating.
+ *                           Defaults to 3.
+ *
+ * @example
+ * ```ts
+ * const rpcUrl = configureRpcFailover([
+ *   'https://soroban-mainnet.stellar.org',
+ *   'https://rpc.stellar.org',
+ * ]);
+ * // Pass rpcUrl to buildContractCallTx / createRpcServer — failover is automatic.
+ * ```
+ */
+export function configureRpcFailover(
+  urls: string[],
+  failureThreshold = 3,
+): string | undefined {
+  const registered = registerRpcEndpointGroup(urls, { failureThreshold });
+  return registered[0];
+}
+
 // ── Ledger info cache ───────────────────────────────────────────────────────
 // Caches the latest ledger sequence and timestamp to avoid repeated RPC calls
 // when converting between timestamps and ledger sequences. The cache is
