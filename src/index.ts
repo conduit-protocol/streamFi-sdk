@@ -12,10 +12,7 @@ export {
   simulateWithdraw,
   getRemainingVestingSeconds,
 } from "./streams.js";
-export type {
-  SimulatedWithdraw,
-  SimulateWithdrawOptions,
-} from "./streams.js";
+export type { SimulatedWithdraw, SimulateWithdrawOptions } from "./streams.js";
 export { StreamBuilder, ConduitBatcher } from "./builder.js";
 export type { SimulateOptions, SimulationResult } from "./builder.js";
 export type {
@@ -328,10 +325,7 @@ export {
   advanceRpcEndpoint,
   clearRpcFailoverGroups,
 } from "./soroban.js";
-export {
-  DEFAULT_HORIZON,
-  getAccountWithFallback,
-} from "./soroban.js";
+export { DEFAULT_HORIZON, getAccountWithFallback } from "./soroban.js";
 export type { BuildContractCallTxOptions } from "./soroban.js";
 export { waitForConfirmation } from "./soroban.js";
 export type {
@@ -353,7 +347,11 @@ export type {
   SignedTransactionResult,
   SubmitSignedTransactionOptions,
 } from "./soroban.js";
-export { validateStreamSchedule, scheduleEndTime, InvalidScheduleError } from "./schedule.js";
+export {
+  validateStreamSchedule,
+  scheduleEndTime,
+  InvalidScheduleError,
+} from "./schedule.js";
 export {
   getCircuitState,
   recordSuccess,
@@ -451,6 +449,7 @@ export {
   ProposalState,
   parseProposalState,
   formatProposalState,
+  VoteType,
   isVotingActive,
 } from "./governor.js";
 export type {
@@ -480,6 +479,7 @@ export type {
   ExecuteProposalResult,
   ExecuteProposalsOptions,
   ProposalDetails,
+  ProposalExecutionStatus,
 } from "./governor.js";
 // Progress reporting, latency percentiles and bounded memoization (additive helpers)
 export {
@@ -504,7 +504,11 @@ export type {
   LedgerUtilizationStats,
   CongestionOptions,
 } from "./fee-estimator.js";
-export { LruMemoCache, serializeCache, hydrateCache } from "./lru-memo-cache.js";
+export {
+  LruMemoCache,
+  serializeCache,
+  hydrateCache,
+} from "./lru-memo-cache.js";
 export type {
   LruMemoCacheOptions,
   CacheStats,
