@@ -12,10 +12,7 @@ export {
   simulateWithdraw,
   getRemainingVestingSeconds,
 } from "./streams.js";
-export type {
-  SimulatedWithdraw,
-  SimulateWithdrawOptions,
-} from "./streams.js";
+export type { SimulatedWithdraw, SimulateWithdrawOptions } from "./streams.js";
 export { StreamBuilder, ConduitBatcher } from "./builder.js";
 export type { SimulateOptions, SimulationResult } from "./builder.js";
 export type {
@@ -32,6 +29,7 @@ export {
   buildBatchTransactionsSync,
   preBatchSimulate,
   simulateBatch,
+  computeBatchIdempotencyHash,
   BatchBuildError,
   BatchPartiallySubmittedError,
   submitBatch,
@@ -328,10 +326,7 @@ export {
   advanceRpcEndpoint,
   clearRpcFailoverGroups,
 } from "./soroban.js";
-export {
-  DEFAULT_HORIZON,
-  getAccountWithFallback,
-} from "./soroban.js";
+export { DEFAULT_HORIZON, getAccountWithFallback } from "./soroban.js";
 export type { BuildContractCallTxOptions } from "./soroban.js";
 export { waitForConfirmation } from "./soroban.js";
 export type {
@@ -353,7 +348,11 @@ export type {
   SignedTransactionResult,
   SubmitSignedTransactionOptions,
 } from "./soroban.js";
-export { validateStreamSchedule, scheduleEndTime, InvalidScheduleError } from "./schedule.js";
+export {
+  validateStreamSchedule,
+  scheduleEndTime,
+  InvalidScheduleError,
+} from "./schedule.js";
 export {
   getCircuitState,
   recordSuccess,
@@ -504,7 +503,11 @@ export type {
   LedgerUtilizationStats,
   CongestionOptions,
 } from "./fee-estimator.js";
-export { LruMemoCache, serializeCache, hydrateCache } from "./lru-memo-cache.js";
+export {
+  LruMemoCache,
+  serializeCache,
+  hydrateCache,
+} from "./lru-memo-cache.js";
 export type {
   LruMemoCacheOptions,
   CacheStats,
