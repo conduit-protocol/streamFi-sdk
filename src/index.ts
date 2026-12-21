@@ -475,6 +475,7 @@ export {
   getStreamHistory,
   parseStreamEvent,
   decodeProtocolEvent,
+  iterateEvents,
   replayEvents,
   filterStreamEvents,
   matchesStreamEventFilter,
@@ -483,6 +484,7 @@ export {
 } from "./events.js";
 export type { StreamEventFilter } from "./events.js";
 export type {
+  IterateEventsOptions,
   ProtocolEvent,
   ProtocolStreamEvent,
   ProtocolFactoryEvent,
