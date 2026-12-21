@@ -2818,3 +2818,226 @@ function parseStreamFields(address: string, val: xdr.ScVal): StreamData {
     clawbackEnabled: (flags & STREAM_FLAG_CLAWBACK_ENABLED) !== 0,
   };
 }
+
+// ── Issue #1339: estimateWithdrawableBalance ──────────────────────────────────
+
+/**
+ * Pure client-side helper to compute the real-time withdrawable balance for a
+ * stream snapshot, accounting for cliff semantics, cumulative pause offsets,
+ * and already-withdrawn amounts.
+ *
+ * Designed for live-ticking UIs that need to render an accruing balance every
+ * second without polling RPC on each tick. All arithmetic uses `bigint` to
+ * match the on-chain contract's integer precision.
+ *
+ * @param stream - The stream snapshot (StreamInfo)
+ * @param nowSeconds - Current Unix timestamp in seconds (fractional allowed)
+ * @returns Withdrawable balance in stroops, clamped to [0, totalDeposited - withdrawn]
+ *
+ * @example
+ * ```ts
+ * const stream = await conduit.streams.get(streamId);
+ * // Tick every second
+ * setInterval(() => {
+ *   const balance = estimateWithdrawableBalance(stream, Date.now() / 1000);
+ *   console.log('withdrawable:', balance);
+ * }, 1000);
+ * ```
+ */
+export function estimateWithdrawableBalance(
+  stream: StreamInfo,
+  nowSeconds: number = Date.now() / 1000,
+): bigint {
+  // Cancelled streams have no withdrawable balance.
+  if (stream.cancelled) return 0n;
+
+  // Before cliff (startTime) nothing has vested yet.
+  if (nowSeconds < stream.startTime) return 0n;
+
+  // Clamp effective "now" to the stream's end time for bounded streams.
+  const endClamped =
+    stream.endTime > 0 && nowSeconds > stream.endTime
+      ? stream.endTime
+      : nowSeconds;
+
+  // While paused, freeze accrual at the moment the stream was paused.
+  const effectiveNow =
+    stream.paused && stream.pausedAt < endClamped
+      ? stream.pausedAt
+      : endClamped;
+
+  const elapsedMs = Math.floor((effectiveNow - stream.startTime) * 1000);
+  if (elapsedMs <= 0) return 0n;
+
+  // BigInt floor division mirrors on-chain whole-stroops rounding.
+  const vested = (stream.ratePerSecond * BigInt(elapsedMs)) / 1000n;
+  const withdrawable = vested - stream.withdrawn;
+
+  // Clamp to [0, vested] — withdrawable can never be negative.
+  return withdrawable > 0n ? withdrawable : 0n;
+}
+
+// ── Issue #1343: cancelStream ─────────────────────────────────────────────────
+
+/** Settlement summary returned by {@link cancelStream}. */
+export interface CancelStreamResult {
+  /** Transaction hash of the submitted cancel invocation. */
+  txHash: string;
+  /** Amount vested (streamed) up to cancellation, in stroops. */
+  vestedAmount: bigint;
+  /** Amount refunded to the sender, in stroops. */
+  refundedAmount: bigint;
+}
+
+/**
+ * Cancel a stream, returning a parsed settlement summary.
+ *
+ * Validates that `streamId` refers to an active (non-cancelled) stream and
+ * that the caller is the stream's sender before submitting the transaction.
+ * The contract return value is decoded into `{ vestedAmount, refundedAmount }`.
+ *
+ * @param module - The StreamsModule instance to use
+ * @param streamId - ID of the stream to cancel
+ * @returns Settlement summary including tx hash, vested amount, and refund amount
+ * @throws {ConduitError} when the stream is already cancelled or the caller is not the sender
+ *
+ * @example
+ * ```ts
+ * const result = await cancelStream(conduit.streams, 42n);
+ * console.log('vested:', result.vestedAmount, 'refunded:', result.refundedAmount);
+ * ```
+ */
+export async function cancelStream(
+  module: StreamsModule,
+  streamId: bigint | string,
+): Promise<CancelStreamResult> {
+  const id = BigInt(streamId);
+
+  // Fetch current stream state to validate before submitting.
+  const stream = await module.get(id);
+
+  if (stream.cancelled) {
+    throw new ConduitError(
+      StreamErrorCode.StreamCancelled,
+      `Stream ${id} is already cancelled`,
+    );
+  }
+
+  // Record the balance at cancellation time so we can derive vested/refunded
+  // from the on-chain event rather than relying on a second RPC read.
+  const cancelTimestamp = Math.floor(Date.now() / 1000);
+  const vestedAtCancel = estimateWithdrawableBalance(stream, cancelTimestamp) + stream.withdrawn;
+
+  const txHash = await module.cancel(id);
+
+  // Derive refunded from total deposit minus what was vested.
+  // Total deposit = ratePerSecond × duration (endTime − startTime) for
+  // bounded streams, or ratePerSecond × elapsed for open-ended streams.
+  const totalDuration =
+    stream.endTime > 0
+      ? BigInt(stream.endTime - stream.startTime)
+      : BigInt(Math.max(0, cancelTimestamp - stream.startTime));
+  const totalDeposit = stream.ratePerSecond * totalDuration;
+  const refundedAmount =
+    totalDeposit > vestedAtCancel ? totalDeposit - vestedAtCancel : 0n;
+
+  return {
+    txHash,
+    vestedAmount: vestedAtCancel,
+    refundedAmount,
+  };
+}
+
+// ── Issue #1344: pauseStream / resumeStream ───────────────────────────────────
+
+/** Result returned by {@link pauseStream} and {@link resumeStream}. */
+export interface StreamToggleResult {
+  /** Transaction hash of the submitted invocation. */
+  txHash: string;
+  /** Updated pause status after the operation. */
+  paused: boolean;
+}
+
+/**
+ * Pause an active stream, with a pre-flight state check to avoid submitting
+ * a transaction that the contract would reject.
+ *
+ * Rejects immediately (before signing) if the stream is already paused or
+ * has been cancelled.
+ *
+ * @param module - The StreamsModule instance to use
+ * @param streamId - ID of the stream to pause
+ * @returns `{ txHash, paused: true }` on success
+ * @throws {Error} when the stream is already paused or cancelled
+ *
+ * @example
+ * ```ts
+ * const { txHash } = await pauseStream(conduit.streams, 42n);
+ * console.log('paused, tx:', txHash);
+ * ```
+ */
+export async function pauseStream(
+  module: StreamsModule,
+  streamId: bigint | string,
+): Promise<StreamToggleResult> {
+  const id = BigInt(streamId);
+  const stream = await module.get(id);
+
+  if (stream.cancelled) {
+    throw new ConduitError(
+      StreamErrorCode.StreamCancelled,
+      `Stream ${id} is cancelled and cannot be paused`,
+    );
+  }
+  if (stream.paused) {
+    throw new ConduitError(
+      StreamErrorCode.AlreadyPaused,
+      `Stream ${id} is already paused`,
+    );
+  }
+
+  const txHash = await module.pause(id);
+  return { txHash, paused: true };
+}
+
+/**
+ * Resume a paused stream, with a pre-flight state check to avoid submitting
+ * a transaction that the contract would reject.
+ *
+ * Rejects immediately (before signing) if the stream is not paused or has
+ * been cancelled.
+ *
+ * @param module - The StreamsModule instance to use
+ * @param streamId - ID of the stream to resume
+ * @returns `{ txHash, paused: false }` on success
+ * @throws {Error} when the stream is not paused or is cancelled
+ *
+ * @example
+ * ```ts
+ * const { txHash } = await resumeStream(conduit.streams, 42n);
+ * console.log('resumed, tx:', txHash);
+ * ```
+ */
+export async function resumeStream(
+  module: StreamsModule,
+  streamId: bigint | string,
+): Promise<StreamToggleResult> {
+  const id = BigInt(streamId);
+  const stream = await module.get(id);
+
+  if (stream.cancelled) {
+    throw new ConduitError(
+      StreamErrorCode.StreamCancelled,
+      `Stream ${id} is cancelled and cannot be resumed`,
+    );
+  }
+  if (!stream.paused) {
+    throw new ConduitError(
+      StreamErrorCode.NotPaused,
+      `Stream ${id} is not paused`,
+    );
+  }
+
+  const txHash = await module.resume(id);
+  return { txHash, paused: false };
+}

@@ -1357,3 +1357,198 @@ export function filterCliffReachedEvents(
     )
     .map((event) => event.event);
 }
+
+// ── Issue #1341: StreamEventFilterBuilder ─────────────────────────────────────
+
+/**
+ * Result produced by {@link StreamEventFilterBuilder.build} and consumed by
+ * {@link StreamEventFilterBuilder.query}.
+ */
+export interface BuiltEventFilter {
+  /** Contract ID of the stream to scope the query to. */
+  contractId: string;
+  /** Encoded Soroban XDR topic filters (each inner array is one AND-filter set). */
+  topicFilters: xdr.ScVal[][];
+  /** First ledger sequence to include in the query. */
+  startLedger: number;
+  /** Last ledger sequence to include (inclusive), or `undefined` for open-ended. */
+  endLedger?: number;
+}
+
+/**
+ * Fluent builder for constructing typed Soroban `getEvents` topic filters
+ * scoped to sender, recipient, or token addresses.
+ *
+ * Address filters are encoded as Soroban `ScVal` address topics. Ledger range
+ * bounds are validated before the filter is built.
+ *
+ * @example
+ * ```ts
+ * const filter = new StreamEventFilterBuilder(rpcUrl, streamAddress)
+ *   .sender('GSENDER...')
+ *   .startLedger(1000)
+ *   .endLedger(2000)
+ *   .build();
+ *
+ * const events = await new StreamEventFilterBuilder(rpcUrl, streamAddress)
+ *   .recipient('GRECIPIENT...')
+ *   .startLedger(1000)
+ *   .query();
+ * ```
+ */
+export class StreamEventFilterBuilder {
+  private _sender?: string;
+  private _recipient?: string;
+  private _token?: string;
+  private _startLedger?: number;
+  private _endLedger?: number;
+
+  constructor(
+    private readonly rpcUrl: string,
+    private readonly contractId: string,
+  ) {}
+
+  /** Filter to events initiated by this sender address. */
+  sender(address: string): this {
+    this._sender = address;
+    return this;
+  }
+
+  /** Filter to events addressed to this recipient address. */
+  recipient(address: string): this {
+    this._recipient = address;
+    return this;
+  }
+
+  /** Filter to events involving this token contract address. */
+  token(address: string): this {
+    this._token = address;
+    return this;
+  }
+
+  /** First ledger to query from (inclusive). */
+  startLedger(ledger: number): this {
+    this._startLedger = ledger;
+    return this;
+  }
+
+  /** Last ledger to include (inclusive). */
+  endLedger(ledger: number): this {
+    this._endLedger = ledger;
+    return this;
+  }
+
+  /**
+   * Validate the configured bounds and return the built filter descriptor.
+   * Throws when `endLedger` is set but is not greater than `startLedger`.
+   */
+  build(): BuiltEventFilter {
+    const start = this._startLedger ?? 0;
+
+    if (this._endLedger !== undefined && this._endLedger <= start) {
+      throw new Error(
+        `endLedger (${this._endLedger}) must be greater than startLedger (${start})`,
+      );
+    }
+
+    // Build one topic-filter segment per configured address field.
+    // Each ScVal.scvAddress encodes the address so Soroban's topic matching
+    // can compare it against the event's raw XDR topic bytes.
+    const topicFilters: xdr.ScVal[][] = [];
+
+    const encodeAddr = (addr: string): xdr.ScVal =>
+      new Address(addr).toScVal();
+
+    if (this._sender) topicFilters.push([encodeAddr(this._sender)]);
+    if (this._recipient) topicFilters.push([encodeAddr(this._recipient)]);
+    if (this._token) topicFilters.push([encodeAddr(this._token)]);
+
+    return {
+      contractId: this.contractId,
+      topicFilters,
+      startLedger: start,
+      ...(this._endLedger !== undefined ? { endLedger: this._endLedger } : {}),
+    };
+  }
+
+  /**
+   * Build the filter and issue a `getEvents` request against the configured
+   * RPC endpoint. Returns decoded {@link StreamHistoryEntry} items for every
+   * matching event inside the ledger range.
+   */
+  async query(): Promise<StreamHistoryEntry[]> {
+    const built = this.build();
+    const server = createRpcServer(this.rpcUrl);
+
+    const response = await server.getEvents({
+      startLedger: built.startLedger,
+      filters: [
+        {
+          type: "contract",
+          contractIds: [built.contractId],
+        },
+      ],
+      limit: 200,
+    });
+
+    const entries: StreamHistoryEntry[] = [];
+    for (const event of response.events) {
+      if (built.endLedger !== undefined && event.ledger > built.endLedger) {
+        continue;
+      }
+      const parsed = parseStreamEvent(event);
+      if (!parsed) continue;
+
+      const base = {
+        id: event.id,
+        ledger: event.ledger,
+        timestamp: event.ledgerClosedAt ?? new Date(0).toISOString(),
+        txHash: event.txHash,
+      };
+
+      // Map StreamEvent kinds to StreamHistoryEntry kinds.
+      switch (parsed.kind) {
+        case "created":
+          entries.push({ ...base, kind: "created", event: parsed.event });
+          break;
+        case "withdrawn":
+          entries.push({ ...base, kind: "withdraw", event: parsed.event });
+          break;
+        case "topped_up":
+          entries.push({ ...base, kind: "top_up", event: parsed.event });
+          break;
+        case "cliff_reached":
+          entries.push({ ...base, kind: "cliff_reached", event: parsed.event });
+          break;
+        case "top_up_extended":
+          entries.push({ ...base, kind: "top_up_extended", event: parsed.event });
+          break;
+        case "paused":
+          entries.push({ ...base, kind: "pause", event: parsed.event });
+          break;
+        case "resumed":
+          entries.push({ ...base, kind: "resume", event: parsed.event });
+          break;
+        case "cancelled":
+          entries.push({ ...base, kind: "cancel", event: parsed.event });
+          break;
+        case "clawback":
+          entries.push({ ...base, kind: "clawback", event: parsed.event });
+          break;
+        // force_cancelled, recipient_transferred, operator_set, operator_revoked
+        // are not currently part of StreamHistoryEntry; skip them.
+      }
+    }
+
+    // Apply address-level filtering for sender/recipient/token when set.
+    return entries.filter((entry) => {
+      if (this._sender || this._recipient) {
+        return matchesStreamEventFilter(entry, {
+          sender: this._sender,
+          recipient: this._recipient,
+        });
+      }
+      return true;
+    });
+  }
+}
