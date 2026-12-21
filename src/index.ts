@@ -474,6 +474,7 @@ export {
   subscribeToStreams,
   getStreamHistory,
   parseStreamEvent,
+  decodeProtocolEvent,
   replayEvents,
   filterStreamEvents,
   matchesStreamEventFilter,
@@ -481,6 +482,14 @@ export {
   filterCliffReachedEvents,
 } from "./events.js";
 export type { StreamEventFilter } from "./events.js";
+export type {
+  ProtocolEvent,
+  ProtocolStreamEvent,
+  ProtocolFactoryEvent,
+  ProtocolVaultEvent,
+  ProtocolGovernorEvent,
+  ProtocolUnknownEvent,
+} from "./events.js";
 export type {
   GovernorProposal,
   ExecuteProposalResult,

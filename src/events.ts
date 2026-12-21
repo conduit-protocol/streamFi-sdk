@@ -1357,3 +1357,129 @@ export function filterCliffReachedEvents(
     )
     .map((event) => event.event);
 }
+
+// ── Protocol-wide typed event decoder (#1236) ─────────────────────────────────
+
+/**
+ * Known factory contract event topics emitted by the stream-factory contract.
+ * Each is a Soroban `symbol_short!()` value published as `topics[0]`.
+ */
+const FACTORY_TOPICS = new Set(["created"]);
+
+/**
+ * Known vault contract event topics.
+ */
+const VAULT_TOPICS = new Set(["deposited", "withdrawn", "rebalanced"]);
+
+/**
+ * Known governor contract event topics.
+ */
+const GOVERNOR_TOPICS = new Set([
+  "proposed",
+  "voted",
+  "executed",
+  "canceled",
+  "queued",
+]);
+
+/** A raw event decoded as a stream contract event. */
+export type ProtocolStreamEvent = { contract: "stream" } & StreamEvent;
+
+/** A raw event originating from the factory contract (topic not decoded further). */
+export interface ProtocolFactoryEvent {
+  contract: "factory";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/** A raw event originating from a vault contract. */
+export interface ProtocolVaultEvent {
+  contract: "vault";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/** A raw event originating from the governor contract. */
+export interface ProtocolGovernorEvent {
+  contract: "governor";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/** An event whose topic is not recognised by any known contract decoder. */
+export interface ProtocolUnknownEvent {
+  contract: "unknown";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/**
+ * A discriminated union over every event emitted by the StreamFi protocol —
+ * stream, factory, vault, and governor contracts. The `contract` field
+ * narrows the branch; stream events are further typed through `kind`.
+ *
+ * @example
+ * ```ts
+ * const ev = decodeProtocolEvent(raw);
+ * switch (ev.contract) {
+ *   case 'stream':
+ *     if (ev.kind === 'withdrawn') console.log(ev.event.amount);
+ *     break;
+ *   case 'factory':
+ *     console.log('factory event:', ev.topic);
+ *     break;
+ *   case 'vault':
+ *     console.log('vault event:', ev.topic);
+ *     break;
+ *   case 'governor':
+ *     console.log('governor event:', ev.topic);
+ *     break;
+ *   case 'unknown':
+ *     console.log('unrecognised topic:', ev.topic);
+ *     break;
+ * }
+ * ```
+ */
+export type ProtocolEvent =
+  | ProtocolStreamEvent
+  | ProtocolFactoryEvent
+  | ProtocolVaultEvent
+  | ProtocolGovernorEvent
+  | ProtocolUnknownEvent;
+
+/**
+ * Decode a raw Soroban `EventResponse` into a typed {@link ProtocolEvent}.
+ *
+ * The decoder first attempts to parse the event as a stream contract event
+ * using {@link parseStreamEvent}. When that recognises the topic, the result
+ * is tagged `contract: "stream"`. For topics associated with the factory,
+ * vault, or governor contracts the event is tagged accordingly and the raw
+ * payload is preserved for callers that need it. Any unrecognised topic
+ * returns `contract: "unknown"`.
+ *
+ * This satisfies #1236: a single entry point returning a TypeScript
+ * discriminated union with full autocomplete over decoded protocol events.
+ */
+export function decodeProtocolEvent(
+  raw: SorobanRpc.Api.EventResponse,
+): ProtocolEvent {
+  // Attempt stream decoding first — it covers the most topics.
+  const streamEvent = parseStreamEvent(raw);
+  if (streamEvent !== null) {
+    return { contract: "stream", ...streamEvent };
+  }
+
+  const topic =
+    raw.topic[0]?.sym()?.toString() ?? raw.topic[0]?.str()?.toString() ?? "";
+
+  if (FACTORY_TOPICS.has(topic)) {
+    return { contract: "factory", topic, raw };
+  }
+  if (VAULT_TOPICS.has(topic)) {
+    return { contract: "vault", topic, raw };
+  }
+  if (GOVERNOR_TOPICS.has(topic)) {
+    return { contract: "governor", topic, raw };
+  }
+  return { contract: "unknown", topic, raw };
+}
