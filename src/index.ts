@@ -481,7 +481,6 @@ export type {
   ExecuteProposalsOptions,
   ProposalDetails,
 } from "./governor.js";
-
 // Progress reporting, latency percentiles and bounded memoization (additive helpers)
 export {
   BatchTx,
@@ -513,3 +512,10 @@ export type {
   SerializedCache,
   SerializedCacheEntry,
 } from "./lru-memo-cache.js";
+export {
+  streamAddressLedgerKey,
+  contractInstanceLedgerKey,
+  streamIdFromAddressLedgerKey,
+  contractIdFromInstanceLedgerKey,
+  instanceConfigValue,
+} from "./ledger-keys.js";
