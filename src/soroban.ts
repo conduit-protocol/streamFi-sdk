@@ -245,8 +245,11 @@ export async function getLatestLedgerInfo(rpcUrl: string): Promise<LedgerInfo> {
     throw RateLimitError.fromRpcError(err) ?? err;
   }
 
-  const ledgerWithTime = ledger as typeof ledger & { closedAt?: string };
-  const closedAt = ledgerWithTime.closedAt ?? new Date(0).toISOString();
+  // getLatestLedger returns `closeTime` (unix seconds, as a string), not `closedAt`.
+  const closeTime = (ledger as typeof ledger & { closeTime?: string }).closeTime;
+  const closedAt = closeTime !== undefined
+    ? new Date(Number(closeTime) * 1000).toISOString()
+    : new Date().toISOString();
 
   const info: CachedLedgerInfo = {
     sequence: ledger.sequence,
