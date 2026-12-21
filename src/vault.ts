@@ -1,0 +1,133 @@
+/**
+ * VaultModule — Token allowlist queries for DripVault.
+ */
+
+import { Address, nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import type { ConduitConfig } from './types/index.js';
+import { ZERO_ADDR } from './constants.js';
+import { coalesceAsync } from './coalesce-async.js';
+import {
+  buildContractCallTx,
+  simulateReadOnly,
+  NETWORK_PASSPHRASE,
+  DEFAULT_RPC,
+} from './soroban.js';
+import { SUPPORTED_NETWORKS, UnsupportedChainError } from './errors.js';
+
+/**
+ * How long an `isTokenAllowlisted` read is reused before re-simulating.
+ *
+ * Token allowlist changes are infrequent governance events, so a staleness
+ * window is a performance optimization rather than a correctness risk. 60s
+ * provides a reasonable balance between RPC load and freshness. Override it
+ * with `ConduitConfig.vaultAllowlistCacheTtlMs`, or set `0` to disable caching.
+ */
+const VAULT_ALLOWLIST_CACHE_TTL_MS = 60_000;
+
+export class VaultModule {
+  private readonly rpcUrl: string;
+  private readonly passphrase: string;
+  private readonly vaultId: string | undefined;
+  private readonly callerAddr: string;
+  private readonly network: ConduitConfig['network'];
+  private readonly cfg: ConduitConfig;
+
+  /**
+   * Cached `isTokenAllowlisted` reads, keyed by token address.
+   * Each entry stores the boolean result and the timestamp it expires at.
+   */
+  private allowlistCache = new Map<string, { value: boolean; expiresAt: number }>();
+  private readonly allowlistCacheTtlMs: number;
+
+  /**
+   * In-flight `isTokenAllowlisted` fetches, keyed by token address.
+   * Coalesces concurrent calls for the same token so N misses produce only
+   * one simulation. Entries are released on settlement so fulfilled promises
+   * don't pin stale results past their TTL.
+   */
+  private readonly inFlightAllowlist = new Map<string, Promise<boolean>>();
+
+  constructor(cfg: ConduitConfig) {
+    // Guard against direct construction with an unsupported network.
+    if (!(SUPPORTED_NETWORKS as readonly string[]).includes(cfg.network)) {
+      throw new UnsupportedChainError(cfg.network);
+    }
+    this.rpcUrl = cfg.rpcUrl ?? DEFAULT_RPC[cfg.network];
+    this.passphrase = NETWORK_PASSPHRASE[cfg.network];
+    this.vaultId = cfg.vaultAddress;
+    this.callerAddr = cfg.keypair?.publicKey() ?? ZERO_ADDR;
+    this.network = cfg.network;
+    this.cfg = cfg;
+    this.allowlistCacheTtlMs = (cfg as any).vaultAllowlistCacheTtlMs ?? VAULT_ALLOWLIST_CACHE_TTL_MS;
+  }
+
+  /**
+   * Check if a token is allowlisted in the DripVault contract.
+   *
+   * The result is cached for `vaultAllowlistCacheTtlMs` (default 60s) since
+   * allowlist changes are infrequent governance events. Concurrent misses
+   * share a single simulation, and failed lookups are never cached.
+   *
+   * Each caller receives its own boolean, so the result cannot be mutated by
+   * other callers. Call {@link clearAllowlistCache} to force the next call
+   * to re-simulate, or set `vaultAllowlistCacheTtlMs: 0` to disable caching.
+   *
+   * @param tokenAddress - Token contract address to check.
+   * @param signal - Abort signal; rejects with an `AbortError` if already
+   *   aborted. The signal gates *this* call only — it never aborts an
+   *   in-flight simulation that other concurrent callers are also awaiting.
+   */
+  async isTokenAllowlisted(tokenAddress: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!this.vaultId) {
+      throw new Error(
+        `ConduitConfig.vaultAddress is required (no default DripVault is known for network "${this.network}").`,
+      );
+    }
+
+    const cached = this.allowlistCache.get(tokenAddress);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.value;
+    }
+
+    const value = await coalesceAsync(this.inFlightAllowlist, tokenAddress, async () => {
+      const tokenAddr = Address.fromString(tokenAddress);
+      const tx = await buildContractCallTx(
+        this.rpcUrl,
+        this.passphrase,
+        this.callerAddr,
+        this.vaultId!,
+        'is_token_allowlisted',
+        [tokenAddr.toScVal()],
+      );
+      const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+      const result = val.switch().name === 'scvBool' ? val.b() : false;
+
+      // Stamp TTL on completion so staleness is measured from when the data
+      // was read rather than when the call started.
+      this.allowlistCache.set(tokenAddress, {
+        value: result,
+        expiresAt: Date.now() + this.allowlistCacheTtlMs,
+      });
+      return result;
+    });
+
+    // Release the in-flight entry once settled (callers already awaiting it
+    // keep their reference); a rejection was already evicted by coalesceAsync.
+    this.inFlightAllowlist.delete(tokenAddress);
+
+    return value;
+  }
+
+  /**
+   * Drop the cached allowlist result for a specific token so the next
+   * {@link isTokenAllowlisted} call for that token re-simulates.
+   */
+  clearAllowlistCache(tokenAddress?: string): void {
+    if (tokenAddress) {
+      this.allowlistCache.delete(tokenAddress);
+    } else {
+      this.allowlistCache.clear();
+    }
+  }
+}

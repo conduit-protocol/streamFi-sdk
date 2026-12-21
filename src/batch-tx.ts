@@ -846,6 +846,13 @@ export interface BatchSubmitOptions {
    * result. Defaults to `false`.
    */
   throwOnPartial?: boolean;
+  /**
+   * Resume a previous batch from a saved result. Only transactions marked as
+   * SKIPPED or ERROR will be retried. SUCCESS and FAILED outcomes are preserved.
+   * Pass the `BatchSubmitResult` from a previous `submitBatch` call to continue
+   * from where it left off.
+   */
+  resumeFrom?: BatchSubmitResult;
 }
 
 const DEFAULT_SUBMIT_POLL_INTERVAL_MS = 1_000;
@@ -887,6 +894,15 @@ export async function submitBatch(
 
   const outcomes: BatchTxOutcome[] = [];
   let firstFailureIndex = -1;
+  let preservedFailureIndex = -1;
+
+  // Build a map of previous outcomes for quick lookup when resuming.
+  const previousOutcomes = new Map<number, BatchTxOutcome>();
+  if (options.resumeFrom) {
+    for (const outcome of options.resumeFrom.outcomes) {
+      previousOutcomes.set(outcome.index, outcome);
+    }
+  }
 
   function pushOutcome(outcome: BatchTxOutcome) {
     outcomes.push(outcome);
@@ -900,6 +916,17 @@ export async function submitBatch(
   }
 
   for (const built of transactions) {
+    const previousOutcome = previousOutcomes.get(built.index);
+    if (previousOutcome) {
+      // Preserve SUCCESS and FAILED states from previous runs; SKIPPED and ERROR are retried.
+      if (previousOutcome.status === 'SUCCESS' || previousOutcome.status === 'FAILED') {
+        outcomes.push(previousOutcome);
+        if (previousOutcome.status === 'FAILED' && preservedFailureIndex === -1) {
+          preservedFailureIndex = built.index;
+        }
+        continue;
+      }
+    }
     // Once a failure is recorded, mark all subsequent txs as SKIPPED.
     // Their pre-assigned sequence numbers have a gap below them and would
     // fail with txBAD_SEQ even if submitted.
@@ -1017,12 +1044,17 @@ export async function submitBatch(
     }
   }
 
+  const effectiveFirstFailureIndex =
+    preservedFailureIndex !== -1 && (firstFailureIndex === -1 || preservedFailureIndex < firstFailureIndex)
+      ? preservedFailureIndex
+      : firstFailureIndex;
+
   const successCount = outcomes.filter(o => o.status === 'SUCCESS').length;
   const failureCount = outcomes.length - successCount;
 
   const result: BatchSubmitResult = {
-    allSucceeded:      firstFailureIndex === -1,
-    firstFailureIndex,
+    allSucceeded:      effectiveFirstFailureIndex === -1,
+    firstFailureIndex: effectiveFirstFailureIndex,
     outcomes,
     successCount,
     failureCount,
