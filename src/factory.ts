@@ -4,6 +4,7 @@
 
 import { nativeToScVal, xdr, Address, hash, StrKey } from '@stellar/stellar-sdk';
 import type { ConduitConfig, FactoryConfig, StreamData, StreamInfo } from './types/index.js';
+import { StreamStatus, deriveStreamStatus } from './types/index.js';
 import type { WalletAdapter } from './adapters/types.js';
 import { KeypairWalletAdapter } from './adapters/keypair.js';
 import { ZERO_ADDR, DEFAULT_LIST_LIMIT, clampListLimit, clampOffset } from './constants.js';
@@ -65,6 +66,32 @@ export interface PaginatedStreamIdsResult {
   ids: bigint[];
   /** Opaque cursor for the next page, or `null` when `ids` is the last page. */
   cursor: string | null;
+  hasMore: boolean;
+}
+
+/**
+ * Options for {@link FactoryModule.listStreamsByRecipient}.
+ */
+export interface ListStreamsByRecipientOptions {
+  /** Opaque cursor from the previous page, or `undefined` for the first page. */
+  cursor?: string;
+  /** Page size; clamped to `[1, MAX_LIST_LIMIT]`. Defaults to `DEFAULT_LIST_LIMIT`. */
+  limit?: number;
+  /** When set, only streams matching this status are included in `items`. */
+  status?: StreamStatus;
+  /** AbortSignal; rejects with `AbortError` if already aborted. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Result page returned by {@link FactoryModule.listStreamsByRecipient}.
+ */
+export interface ListStreamsByRecipientResult {
+  /** Stream infos for this page (filtered by `status` when supplied). */
+  items: StreamInfo[];
+  /** Opaque cursor for the next page, or `null` when there is no next page. */
+  nextCursor: string | null;
+  /** `true` when at least one more page exists beyond this one. */
   hasMore: boolean;
 }
 
@@ -830,6 +857,57 @@ export class FactoryModule {
     const items = val.vec();
     if (!items) return [];
     return items.map(v => scValToU64(v));
+  }
+
+  // ── Issue #1347: listStreamsByRecipient ───────────────────────────────────
+
+  /**
+   * List streams where `recipient` is the stream recipient, with cursor
+   * pagination and optional {@link StreamStatus} filtering.
+   *
+   * Page size is clamped to `[1, MAX_LIST_LIMIT]` (default `DEFAULT_LIST_LIMIT`).
+   * Pass `options.status` to filter the returned items to a specific stream
+   * state; the cursor still advances over the full unfiltered page so
+   * multi-page traversal terminates correctly even when many streams are
+   * filtered out.
+   *
+   * @example
+   * ```ts
+   * // First page of active streams for a recipient
+   * const page = await factory.listStreamsByRecipient('G...', { status: StreamStatus.Active });
+   * // Next page
+   * if (page.hasMore) {
+   *   const next = await factory.listStreamsByRecipient('G...', { cursor: page.nextCursor! });
+   * }
+   * ```
+   */
+  async listStreamsByRecipient(
+    recipient: string,
+    options: ListStreamsByRecipientOptions = {},
+  ): Promise<ListStreamsByRecipientResult> {
+    const { cursor, limit = DEFAULT_LIST_LIMIT, status, signal } = options;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    const offset = decodeStreamCursor(cursor);
+    const { ids, hasMore } = await this.streamsByRecipient(recipient, offset, limit, signal);
+
+    // Resolve stream infos for status filtering when a filter is requested.
+    let items: StreamInfo[];
+    if (status !== undefined && ids.length > 0) {
+      const addresses = await Promise.all(ids.map(id => this.streamAddress(id, signal)));
+      const validAddresses = addresses.filter((a): a is string => a !== null);
+      const infos = await this.getMultipleStreamInfos(validAddresses, signal);
+      const now = Math.floor(Date.now() / 1000);
+      items = infos.filter(info => deriveStreamStatus(info, now) === status);
+    } else {
+      // No status filter — resolve addresses but skip full info fetch
+      const addresses = await Promise.all(ids.map(id => this.streamAddress(id, signal)));
+      const validAddresses = addresses.filter((a): a is string => a !== null);
+      items = await this.getMultipleStreamInfos(validAddresses, signal);
+    }
+
+    const nextCursor = hasMore ? encodeStreamCursor(offset + ids.length) : null;
+    return { items, nextCursor, hasMore };
   }
 }
 
