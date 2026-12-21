@@ -430,12 +430,11 @@ export class TokenModule {
     const decimals = await this.decimals(tokenAddress, owner);
     const formattedAmount = formatTokenAmount(amount, decimals);
 
-    // Check if running in browser environment
-    const browserWindow = (globalThis as {
-      window?: { confirm?: (message: string) => boolean };
-    }).window;
-    if (browserWindow?.confirm) {
-      return browserWindow.confirm(
+    // Check if running in browser environment. The SDK compiles without the
+    // DOM lib, so reach `window` through globalThis instead of the DOM global.
+    const win = (globalThis as { window?: { confirm?: (message?: string) => boolean } }).window;
+    if (typeof win?.confirm === "function") {
+      return win.confirm(
         `Allow StreamFi contract to transfer ${formattedAmount} tokens on your behalf? Transaction will be required.`,
       );
     }
