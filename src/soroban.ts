@@ -326,7 +326,32 @@ export interface ConfirmationPollingOptions {
   strict?: boolean;
 }
 
-export const DEFAULT_CONFIRMATION_POLL_INTERVAL_MS = 1000;
+/**
+ * Initial poll interval (ms) used before the first `getTransaction` call.
+ * Stellar ledger close takes ~3-5 s, so starting at 1.5 s avoids a
+ * guaranteed-miss first poll while keeping the happy-path latency low.
+ */
+export const INITIAL_CONFIRMATION_POLL_INTERVAL_MS = 1500;
+
+/**
+ * Steady-state poll interval (ms) applied from the second poll onward.
+ * 3 s aligns with the average ledger-close time and reduces RPC hammering
+ * during the NOT_FOUND window without meaningfully increasing confirmation
+ * latency.
+ */
+export const STEADY_CONFIRMATION_POLL_INTERVAL_MS = 3000;
+
+/**
+ * @deprecated Use {@link STEADY_CONFIRMATION_POLL_INTERVAL_MS} instead.
+ * Kept for backwards compatibility with callers that reference the old constant.
+ */
+export const DEFAULT_CONFIRMATION_POLL_INTERVAL_MS = STEADY_CONFIRMATION_POLL_INTERVAL_MS;
+
+/**
+ * Default polling timeout expressed as a maximum number of attempts.
+ * At 3 s steady interval this gives a ~90 s window before timing out,
+ * which covers transient NOT_FOUND periods after submission.
+ */
 export const DEFAULT_CONFIRMATION_MAX_ATTEMPTS = 30;
 
 function normalizePollingOptions(
@@ -334,7 +359,7 @@ function normalizePollingOptions(
 ): Required<ConfirmationPollingOptions> {
   return {
     pollIntervalMs:
-      options.pollIntervalMs ?? DEFAULT_CONFIRMATION_POLL_INTERVAL_MS,
+      options.pollIntervalMs ?? STEADY_CONFIRMATION_POLL_INTERVAL_MS,
     maxAttempts: options.maxAttempts ?? DEFAULT_CONFIRMATION_MAX_ATTEMPTS,
     strict: options.strict ?? false,
   };
@@ -371,7 +396,14 @@ export async function pollForConfirmation(
   const { pollIntervalMs, maxAttempts, signal } = options;
   for (let i = 0; i < maxAttempts; i++) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    await sleepOrAbort(pollIntervalMs, signal);
+    // Use a shorter initial interval for the first poll so a fast ledger
+    // close is caught quickly, then settle into the caller-configured
+    // steady interval to avoid hammering the RPC during NOT_FOUND windows.
+    const delay =
+      i === 0
+        ? Math.min(INITIAL_CONFIRMATION_POLL_INTERVAL_MS, pollIntervalMs)
+        : pollIntervalMs;
+    await sleepOrAbort(delay, signal);
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
     let status;

@@ -334,6 +334,12 @@ export {
 } from "./soroban.js";
 export type { BuildContractCallTxOptions } from "./soroban.js";
 export { waitForConfirmation } from "./soroban.js";
+export {
+  INITIAL_CONFIRMATION_POLL_INTERVAL_MS,
+  STEADY_CONFIRMATION_POLL_INTERVAL_MS,
+  DEFAULT_CONFIRMATION_POLL_INTERVAL_MS,
+  DEFAULT_CONFIRMATION_MAX_ATTEMPTS,
+} from "./soroban.js";
 export type {
   WaitForConfirmationOptions,
   ConfirmedTransaction,
