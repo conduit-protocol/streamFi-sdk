@@ -175,8 +175,6 @@ export {
   AlbedoInvalidSignatureError,
   isRecoverableError,
   isRetryableError,
-  isRetryableSdkError,
-  serializeSdkError,
   StreamFiError,
   IndexerMaxPagesExceededError,
   MissingTrustlineError,
