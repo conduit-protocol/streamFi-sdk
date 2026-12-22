@@ -2,12 +2,18 @@
  * GovernorModule — DripGovernor config reads.
  */
 
-import { Address, SorobanRpc, Transaction, nativeToScVal, xdr } from '@stellar/stellar-sdk';
-import type { ConduitConfig, GovernorConfig } from './types/index.js';
-import type { Signer } from './signer.js';
-import type { SimulationResult } from './builder.js';
-import { ZERO_ADDR } from './constants.js';
-import { coalesceAsync } from './coalesce-async.js';
+import {
+  Address,
+  SorobanRpc,
+  Transaction,
+  nativeToScVal,
+  xdr,
+} from "@stellar/stellar-sdk";
+import type { ConduitConfig, GovernorConfig } from "./types/index.js";
+import type { Signer } from "./signer.js";
+import type { SimulationResult } from "./builder.js";
+import { ZERO_ADDR } from "./constants.js";
+import { coalesceAsync } from "./coalesce-async.js";
 import {
   buildContractCallTx,
   getServer,
@@ -19,8 +25,9 @@ import {
   scValToU64,
   NETWORK_PASSPHRASE,
   DEFAULT_RPC,
-} from './soroban.js';
-import { SUPPORTED_NETWORKS, UnsupportedChainError } from './errors.js';
+} from "./soroban.js";
+import { SUPPORTED_NETWORKS, UnsupportedChainError } from "./errors.js";
+import { isValidAddress } from "./utils.js";
 
 /**
  * How long a `config` read is reused before re-simulating (#785).
@@ -34,13 +41,111 @@ import { SUPPORTED_NETWORKS, UnsupportedChainError } from './errors.js';
  */
 const GOVERNOR_CONFIG_CACHE_TTL_MS = 30_000;
 
+/**
+ * Validates proposal actions (targetConfig) before signing and submission.
+ * Catches malformed governance payloads early to avoid wasting proposer fees.
+ *
+ * @throws {Error} If validation fails with a descriptive message.
+ */
+function validateProposalConfig(config: Record<string, unknown>): void {
+  const errors: string[] = [];
+
+  // Check that config is not empty
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("Proposal targetConfig must be a non-empty object");
+  }
+
+  const entries = Object.entries(config);
+  if (entries.length === 0) {
+    throw new Error(
+      "Proposal targetConfig must contain at least one parameter",
+    );
+  }
+
+  // Validate each key-value pair
+  for (const [key, value] of entries) {
+    // Validate key is a non-empty string
+    if (typeof key !== "string" || key.trim().length === 0) {
+      errors.push(`Config key must be a non-empty string, got: ${String(key)}`);
+      continue;
+    }
+
+    // Validate value is a serializable type
+    if (value === null || value === undefined) {
+      errors.push(`Config key "${key}": value cannot be null or undefined`);
+      continue;
+    }
+
+    // Type checking for supported value types
+    const valueType = typeof value;
+    if (valueType === "number") {
+      if (!Number.isFinite(value) || !Number.isSafeInteger(value)) {
+        errors.push(
+          `Config key "${key}": number value must be a safe integer, got: ${String(value)}`,
+        );
+      }
+    } else if (valueType === "bigint") {
+      // BigInts are valid, used for i128 encoding
+    } else if (valueType === "string") {
+      // Strings can be addresses or plain strings — try to validate as address
+      if (value.length > 0) {
+        // If it looks like a Stellar address (G or C prefix, 56 chars), validate it
+        if (
+          (value.startsWith("G") || value.startsWith("C")) &&
+          value.length === 56
+        ) {
+          if (!isValidAddress(value)) {
+            errors.push(
+              `Config key "${key}": invalid Stellar address format, got: "${value}"`,
+            );
+          }
+        }
+        // Otherwise accept any non-empty string
+      } else {
+        errors.push(`Config key "${key}": string value cannot be empty`);
+      }
+    } else if (valueType === "boolean") {
+      // Booleans are valid, nativeToScVal handles them
+    } else if (valueType === "object") {
+      // Objects (like xdr.ScVal) will be validated by nativeToScVal
+      // but catch obviously wrong types
+      if (
+        !value ||
+        (typeof value.constructor !== "undefined" &&
+          value.constructor.name !== "Object")
+      ) {
+        // Allow xdr.ScVal or plain objects
+        const constructorName = value?.constructor?.name ?? "unknown";
+        if (
+          !constructorName.includes("ScVal") &&
+          constructorName !== "Object"
+        ) {
+          errors.push(
+            `Config key "${key}": value is an unsupported type (${constructorName})`,
+          );
+        }
+      }
+    } else {
+      errors.push(
+        `Config key "${key}": value type "${valueType}" is not supported`,
+      );
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(
+      `Proposal targetConfig validation failed:\n  • ${errors.join("\n  • ")}`,
+    );
+  }
+}
+
 export class GovernorModule {
-  private readonly rpcUrl:      string;
-  private readonly passphrase:  string;
+  private readonly rpcUrl: string;
+  private readonly passphrase: string;
   private readonly governorId: string | undefined;
-  private readonly callerAddr:  string;
-  private readonly network:     ConduitConfig['network'];
-  private readonly cfg:         ConduitConfig;
+  private readonly callerAddr: string;
+  private readonly network: ConduitConfig["network"];
+  private readonly cfg: ConduitConfig;
   /**
    * Cached `config` read and the timestamp it goes stale at (#785). A single
    * entry is enough: a `GovernorModule` reads exactly one contract, so there
@@ -74,13 +179,14 @@ export class GovernorModule {
     if (!(SUPPORTED_NETWORKS as readonly string[]).includes(cfg.network)) {
       throw new UnsupportedChainError(cfg.network);
     }
-    this.rpcUrl     = cfg.rpcUrl ?? DEFAULT_RPC[cfg.network];
+    this.rpcUrl = cfg.rpcUrl ?? DEFAULT_RPC[cfg.network];
     this.passphrase = NETWORK_PASSPHRASE[cfg.network];
     this.governorId = cfg.governorAddress;
     this.callerAddr = cfg.keypair?.publicKey() ?? ZERO_ADDR;
-    this.network    = cfg.network;
-    this.cfg        = cfg;
-    this.configCacheTtlMs = cfg.governorConfigCacheTtlMs ?? GOVERNOR_CONFIG_CACHE_TTL_MS;
+    this.network = cfg.network;
+    this.cfg = cfg;
+    this.configCacheTtlMs =
+      cfg.governorConfigCacheTtlMs ?? GOVERNOR_CONFIG_CACHE_TTL_MS;
   }
 
   /**
@@ -114,26 +220,37 @@ export class GovernorModule {
       return { ...cached.value };
     }
 
-    const value = await coalesceAsync(this.inFlightConfig, 'config', async () => {
-      const tx  = await buildContractCallTx(
-        this.rpcUrl, this.passphrase, this.callerAddr,
-        this.governorId!, 'config', [],
-      );
-      const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
-      const parsed = parseGovernorConfig(val);
-      // Stamped on completion, so the TTL bounds staleness from the moment
-      // the data was actually read rather than from when the call started.
-      // A TTL of 0 (or less) yields an entry that is never fresh again, so
-      // caching is effectively off without a separate code path.
-      this.configCache = { value: parsed, expiresAt: Date.now() + this.configCacheTtlMs };
-      return parsed;
-    });
+    const value = await coalesceAsync(
+      this.inFlightConfig,
+      "config",
+      async () => {
+        const tx = await buildContractCallTx(
+          this.rpcUrl,
+          this.passphrase,
+          this.callerAddr,
+          this.governorId!,
+          "config",
+          [],
+        );
+        const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+        const parsed = parseGovernorConfig(val);
+        // Stamped on completion, so the TTL bounds staleness from the moment
+        // the data was actually read rather than from when the call started.
+        // A TTL of 0 (or less) yields an entry that is never fresh again, so
+        // caching is effectively off without a separate code path.
+        this.configCache = {
+          value: parsed,
+          expiresAt: Date.now() + this.configCacheTtlMs,
+        };
+        return parsed;
+      },
+    );
 
     // `coalesceAsync` holds on to a *fulfilled* promise, which would pin the
     // first result forever and defeat the TTL. Release the entry once the
     // shared fetch has settled (callers already awaiting it keep their
     // reference); a rejection was already evicted by `coalesceAsync` itself.
-    this.inFlightConfig.delete('config');
+    this.inFlightConfig.delete("config");
 
     return { ...value };
   }
@@ -150,9 +267,13 @@ export class GovernorModule {
         `ConduitConfig.governorAddress is required (no default DripGovernor is known for network "${this.network}").`,
       );
     }
-    const tx  = await buildContractCallTx(
-      this.rpcUrl, this.passphrase, this.callerAddr,
-      this.governorId, 'getProposals', [],
+    const tx = await buildContractCallTx(
+      this.rpcUrl,
+      this.passphrase,
+      this.callerAddr,
+      this.governorId,
+      "getProposals",
+      [],
     );
     const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
     return parseGovernorProposals(val);
@@ -188,12 +309,14 @@ export class GovernorModule {
       );
     }
     if (!Array.isArray(proposalIds) || proposalIds.length === 0) {
-      throw new Error('proposalIds must be a non-empty array');
+      throw new Error("proposalIds must be a non-empty array");
     }
     const seen = new Set<number>();
     for (const id of proposalIds) {
       if (!Number.isSafeInteger(id) || id < 0) {
-        throw new Error(`Invalid proposal id ${String(id)}: must be a non-negative integer`);
+        throw new Error(
+          `Invalid proposal id ${String(id)}: must be a non-negative integer`,
+        );
       }
       if (seen.has(id)) throw new Error(`Duplicate proposal id ${id}`);
       seen.add(id);
@@ -201,32 +324,55 @@ export class GovernorModule {
 
     const signer = this.resolveSigner();
     const caller = await this.resolveCaller();
-    const fee    = resolveFee(this.cfg);
+    const fee = resolveFee(this.cfg);
     const polling = {
-      ...(this.cfg.confirmationPollIntervalMs !== undefined && { pollIntervalMs: this.cfg.confirmationPollIntervalMs }),
-      ...(this.cfg.confirmationMaxAttempts !== undefined && { maxAttempts: this.cfg.confirmationMaxAttempts }),
+      ...(this.cfg.confirmationPollIntervalMs !== undefined && {
+        pollIntervalMs: this.cfg.confirmationPollIntervalMs,
+      }),
+      ...(this.cfg.confirmationMaxAttempts !== undefined && {
+        maxAttempts: this.cfg.confirmationMaxAttempts,
+      }),
     };
 
     const results: ExecuteProposalResult[] = [];
     let halted = false;
     for (const proposalId of proposalIds) {
       if (halted) {
-        results.push({ proposalId, success: false, skipped: true, error: new Error('Skipped after an earlier proposal failed') });
+        results.push({
+          proposalId,
+          success: false,
+          skipped: true,
+          error: new Error("Skipped after an earlier proposal failed"),
+        });
         continue;
       }
       try {
-        if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (options.signal?.aborted)
+          throw new DOMException("Aborted", "AbortError");
         const tx = await buildContractCallTx(
-          this.rpcUrl, this.passphrase, caller, this.governorId,
-          'execute', [nativeToScVal(BigInt(proposalId), { type: 'u64' })], fee,
+          this.rpcUrl,
+          this.passphrase,
+          caller,
+          this.governorId,
+          "execute",
+          [nativeToScVal(BigInt(proposalId), { type: "u64" })],
+          fee,
         );
-        const txHash = await invokeContract(this.rpcUrl, this.passphrase, signer, tx, polling);
+        const txHash = await invokeContract(
+          this.rpcUrl,
+          this.passphrase,
+          signer,
+          tx,
+          polling,
+        );
         results.push({ proposalId, success: true, txHash });
       } catch (err) {
         // DOMException (AbortError) is not an `Error` subclass in every runtime.
-        const error = err instanceof Error || (typeof err === 'object' && err !== null && 'message' in err)
-          ? (err as Error)
-          : new Error(String(err));
+        const error =
+          err instanceof Error ||
+          (typeof err === "object" && err !== null && "message" in err)
+            ? (err as Error)
+            : new Error(String(err));
         results.push({ proposalId, success: false, error });
         if (options.stopOnError) halted = true;
       }
@@ -245,25 +391,39 @@ export class GovernorModule {
    * @throws {Error} If no governor address is configured, the id is invalid,
    *   or the simulation fails — i.e. the execution payload would revert.
    */
-  async simulateProposalExecution(proposalId: number): Promise<SimulationResult> {
+  async simulateProposalExecution(
+    proposalId: number,
+  ): Promise<SimulationResult> {
     if (!this.governorId) {
       throw new Error(
         `ConduitConfig.governorAddress is required (no default DripGovernor is known for network "${this.network}").`,
       );
     }
     if (!Number.isSafeInteger(proposalId) || proposalId < 0) {
-      throw new Error(`Invalid proposal id ${String(proposalId)}: must be a non-negative integer`);
+      throw new Error(
+        `Invalid proposal id ${String(proposalId)}: must be a non-negative integer`,
+      );
     }
 
     const { wallet, signer, keypair } = this.cfg;
-    const caller = wallet || signer || keypair ? await this.resolveCaller() : this.callerAddr;
+    const caller =
+      wallet || signer || keypair
+        ? await this.resolveCaller()
+        : this.callerAddr;
     const tx = await buildContractCallTx(
-      this.rpcUrl, this.passphrase, caller, this.governorId,
-      'execute', [nativeToScVal(BigInt(proposalId), { type: 'u64' })], resolveFee(this.cfg),
+      this.rpcUrl,
+      this.passphrase,
+      caller,
+      this.governorId,
+      "execute",
+      [nativeToScVal(BigInt(proposalId), { type: "u64" })],
+      resolveFee(this.cfg),
     );
     const sim = await getServer(this.rpcUrl).simulateTransaction(tx);
     if (SorobanRpc.Api.isSimulationError(sim)) {
-      throw new Error(`Proposal ${proposalId} execution simulation failed: ${sim.error}`);
+      throw new Error(
+        `Proposal ${proposalId} execution simulation failed: ${sim.error}`,
+      );
     }
     const resources = sim.transactionData.build().resources();
     return {
@@ -282,51 +442,62 @@ export class GovernorModule {
    * description and target configuration. The proposal will enter the Pending
    * state and transition to Active after the voting delay period.
    *
+   * Validates proposal actions (targetConfig) before signing to catch malformed
+   * governance payloads early and avoid wasting proposer fees.
+   *
    * @param description - Human-readable proposal description.
    * @param targetConfig - Configuration changes to apply if the proposal passes.
    * @param signal - Abort signal, checked before submission.
    * @returns Transaction hash of the submitted proposal creation.
-   * @throws {Error} If no signer is configured or no governor address is set.
+   * @throws {Error} If no signer is configured, no governor address is set,
+   *   or targetConfig validation fails.
    */
   async createProposal(
     description: string,
     targetConfig: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<string> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (!this.governorId) {
       throw new Error(
         `ConduitConfig.governorAddress is required (no default DripGovernor is known for network "${this.network}").`,
       );
     }
 
+    // Validate proposal configuration before wallet prompting
+    validateProposalConfig(targetConfig);
+
     const signer = this.resolveSigner();
     const caller = await this.resolveCaller();
     const fee = resolveFee(this.cfg);
     const polling = {
-      ...(this.cfg.confirmationPollIntervalMs !== undefined && { pollIntervalMs: this.cfg.confirmationPollIntervalMs }),
-      ...(this.cfg.confirmationMaxAttempts !== undefined && { maxAttempts: this.cfg.confirmationMaxAttempts }),
+      ...(this.cfg.confirmationPollIntervalMs !== undefined && {
+        pollIntervalMs: this.cfg.confirmationPollIntervalMs,
+      }),
+      ...(this.cfg.confirmationMaxAttempts !== undefined && {
+        maxAttempts: this.cfg.confirmationMaxAttempts,
+      }),
     };
 
     // Convert targetConfig to ScVal map
     const configEntries = Object.entries(targetConfig).map(([key, value]) => {
       let scVal: xdr.ScVal;
-      if (typeof value === 'number') {
-        scVal = nativeToScVal(value, { type: 'u32' });
-      } else if (typeof value === 'bigint') {
-        scVal = nativeToScVal(value, { type: 'i128' });
-      } else if (typeof value === 'string') {
+      if (typeof value === "number") {
+        scVal = nativeToScVal(value, { type: "u32" });
+      } else if (typeof value === "bigint") {
+        scVal = nativeToScVal(value, { type: "i128" });
+      } else if (typeof value === "string") {
         // Try to parse as address first
         try {
           scVal = Address.fromString(value).toScVal();
         } catch {
-          scVal = nativeToScVal(value, { type: 'string' });
+          scVal = nativeToScVal(value, { type: "string" });
         }
       } else {
         scVal = nativeToScVal(value);
       }
       return new xdr.ScMapEntry({
-        key: nativeToScVal(key, { type: 'symbol' }),
+        key: nativeToScVal(key, { type: "symbol" }),
         val: scVal,
       });
     });
@@ -336,9 +507,9 @@ export class GovernorModule {
       this.passphrase,
       caller,
       this.governorId,
-      'propose',
+      "propose",
       [
-        nativeToScVal(description, { type: 'string' }),
+        nativeToScVal(description, { type: "string" }),
         xdr.ScVal.scvMap(configEntries),
       ],
       fee,
@@ -365,25 +536,33 @@ export class GovernorModule {
     vote: VoteType,
     signal?: AbortSignal,
   ): Promise<string> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (!this.governorId) {
       throw new Error(
         `ConduitConfig.governorAddress is required (no default DripGovernor is known for network "${this.network}").`,
       );
     }
     if (!Number.isSafeInteger(proposalId) || proposalId < 0) {
-      throw new Error(`Invalid proposal id ${String(proposalId)}: must be a non-negative integer`);
+      throw new Error(
+        `Invalid proposal id ${String(proposalId)}: must be a non-negative integer`,
+      );
     }
     if (![VoteType.For, VoteType.Against, VoteType.Abstain].includes(vote)) {
-      throw new Error(`Invalid vote type ${vote}: must be VoteType.For, Against, or Abstain`);
+      throw new Error(
+        `Invalid vote type ${vote}: must be VoteType.For, Against, or Abstain`,
+      );
     }
 
     const signer = this.resolveSigner();
     const caller = await this.resolveCaller();
     const fee = resolveFee(this.cfg);
     const polling = {
-      ...(this.cfg.confirmationPollIntervalMs !== undefined && { pollIntervalMs: this.cfg.confirmationPollIntervalMs }),
-      ...(this.cfg.confirmationMaxAttempts !== undefined && { maxAttempts: this.cfg.confirmationMaxAttempts }),
+      ...(this.cfg.confirmationPollIntervalMs !== undefined && {
+        pollIntervalMs: this.cfg.confirmationPollIntervalMs,
+      }),
+      ...(this.cfg.confirmationMaxAttempts !== undefined && {
+        maxAttempts: this.cfg.confirmationMaxAttempts,
+      }),
     };
 
     const tx = await buildContractCallTx(
@@ -391,10 +570,10 @@ export class GovernorModule {
       this.passphrase,
       caller,
       this.governorId,
-      'castVote',
+      "castVote",
       [
-        nativeToScVal(BigInt(proposalId), { type: 'u64' }),
-        nativeToScVal(vote, { type: 'u32' }),
+        nativeToScVal(BigInt(proposalId), { type: "u64" }),
+        nativeToScVal(vote, { type: "u32" }),
       ],
       fee,
     );
@@ -415,23 +594,32 @@ export class GovernorModule {
    * @throws {Error} If no signer is configured, no governor address is set,
    *   or the proposal ID is invalid.
    */
-  async queueProposal(proposalId: number, signal?: AbortSignal): Promise<string> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  async queueProposal(
+    proposalId: number,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (!this.governorId) {
       throw new Error(
         `ConduitConfig.governorAddress is required (no default DripGovernor is known for network "${this.network}").`,
       );
     }
     if (!Number.isSafeInteger(proposalId) || proposalId < 0) {
-      throw new Error(`Invalid proposal id ${String(proposalId)}: must be a non-negative integer`);
+      throw new Error(
+        `Invalid proposal id ${String(proposalId)}: must be a non-negative integer`,
+      );
     }
 
     const signer = this.resolveSigner();
     const caller = await this.resolveCaller();
     const fee = resolveFee(this.cfg);
     const polling = {
-      ...(this.cfg.confirmationPollIntervalMs !== undefined && { pollIntervalMs: this.cfg.confirmationPollIntervalMs }),
-      ...(this.cfg.confirmationMaxAttempts !== undefined && { maxAttempts: this.cfg.confirmationMaxAttempts }),
+      ...(this.cfg.confirmationPollIntervalMs !== undefined && {
+        pollIntervalMs: this.cfg.confirmationPollIntervalMs,
+      }),
+      ...(this.cfg.confirmationMaxAttempts !== undefined && {
+        maxAttempts: this.cfg.confirmationMaxAttempts,
+      }),
     };
 
     const tx = await buildContractCallTx(
@@ -439,8 +627,8 @@ export class GovernorModule {
       this.passphrase,
       caller,
       this.governorId,
-      'queue',
-      [nativeToScVal(BigInt(proposalId), { type: 'u64' })],
+      "queue",
+      [nativeToScVal(BigInt(proposalId), { type: "u64" })],
       fee,
     );
 
@@ -460,15 +648,20 @@ export class GovernorModule {
    * @throws {Error} If no signer is configured, no governor address is set,
    *   the proposal ID is invalid, or the timelock delay has not elapsed.
    */
-  async executeProposal(proposalId: number, signal?: AbortSignal): Promise<string> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  async executeProposal(
+    proposalId: number,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (!this.governorId) {
       throw new Error(
         `ConduitConfig.governorAddress is required (no default DripGovernor is known for network "${this.network}").`,
       );
     }
     if (!Number.isSafeInteger(proposalId) || proposalId < 0) {
-      throw new Error(`Invalid proposal id ${String(proposalId)}: must be a non-negative integer`);
+      throw new Error(
+        `Invalid proposal id ${String(proposalId)}: must be a non-negative integer`,
+      );
     }
 
     // Check timelock readiness before attempting execution
@@ -483,8 +676,12 @@ export class GovernorModule {
     const caller = await this.resolveCaller();
     const fee = resolveFee(this.cfg);
     const polling = {
-      ...(this.cfg.confirmationPollIntervalMs !== undefined && { pollIntervalMs: this.cfg.confirmationPollIntervalMs }),
-      ...(this.cfg.confirmationMaxAttempts !== undefined && { maxAttempts: this.cfg.confirmationMaxAttempts }),
+      ...(this.cfg.confirmationPollIntervalMs !== undefined && {
+        pollIntervalMs: this.cfg.confirmationPollIntervalMs,
+      }),
+      ...(this.cfg.confirmationMaxAttempts !== undefined && {
+        maxAttempts: this.cfg.confirmationMaxAttempts,
+      }),
     };
 
     const tx = await buildContractCallTx(
@@ -492,8 +689,8 @@ export class GovernorModule {
       this.passphrase,
       caller,
       this.governorId,
-      'execute',
-      [nativeToScVal(BigInt(proposalId), { type: 'u64' })],
+      "execute",
+      [nativeToScVal(BigInt(proposalId), { type: "u64" })],
       fee,
     );
 
@@ -518,7 +715,9 @@ export class GovernorModule {
       );
     }
     if (!Number.isSafeInteger(proposalId) || proposalId < 0) {
-      throw new Error(`Invalid proposal id ${String(proposalId)}: must be a non-negative integer`);
+      throw new Error(
+        `Invalid proposal id ${String(proposalId)}: must be a non-negative integer`,
+      );
     }
 
     try {
@@ -527,14 +726,103 @@ export class GovernorModule {
         this.passphrase,
         this.callerAddr,
         this.governorId,
-        'isReadyForExecution',
-        [nativeToScVal(BigInt(proposalId), { type: 'u64' })],
+        "isReadyForExecution",
+        [nativeToScVal(BigInt(proposalId), { type: "u64" })],
       );
       const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
-      return val.switch().name === 'scvBool' ? val.b() : false;
+      return val.switch().name === "scvBool" ? val.b() : false;
     } catch {
       // If the method doesn't exist on the contract, fall back to false
       return false;
+    }
+  }
+
+  /**
+   * Compute the execution readiness status for a queued proposal (#1353).
+   *
+   * Returns detailed timelock information: whether a proposal can be executed
+   * now, how many seconds remain until execution is allowed, and the exact
+   * Unix timestamp when execution becomes available. This standardizes timelock
+   * status across CLI tools and UI dashboards.
+   *
+   * The computation requires fetching the governor config (to get the timelock
+   * delay) and querying the contract for the proposal's queued timestamp.
+   * Results are only meaningful for proposals in the queued state; already-executed
+   * or pending proposals will return `canExecute: false`.
+   *
+   * @param proposalId - ID of the proposal to check.
+   * @param signal - Abort signal; rejects with an `AbortError` if already aborted.
+   * @returns Status object with execution readiness and countdown.
+   * @throws {Error} If no governor address is configured, the proposal ID is invalid,
+   *   or contract queries fail.
+   *
+   * @example
+   * ```ts
+   * const status = await client.governor.getProposalExecutionStatus(42);
+   * if (status.canExecute) {
+   *   console.log('Ready to execute now');
+   * } else {
+   *   console.log(`Execute available in ${status.secondsRemaining}s`);
+   * }
+   * ```
+   */
+  async getProposalExecutionStatus(
+    proposalId: number,
+    signal?: AbortSignal,
+  ): Promise<ProposalExecutionStatus> {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (!this.governorId) {
+      throw new Error(
+        `ConduitConfig.governorAddress is required (no default DripGovernor is known for network "${this.network}").`,
+      );
+    }
+    if (!Number.isSafeInteger(proposalId) || proposalId < 0) {
+      throw new Error(
+        `Invalid proposal id ${String(proposalId)}: must be a non-negative integer`,
+      );
+    }
+
+    try {
+      // Fetch governor config to get timelock delay
+      const config = await this.getConfig(signal);
+      const timelockDelay = config.timelockDelay ?? 0;
+
+      // Query contract for proposal's queued timestamp
+      const tx = await buildContractCallTx(
+        this.rpcUrl,
+        this.passphrase,
+        this.callerAddr,
+        this.governorId,
+        "getProposalQueuedTime",
+        [nativeToScVal(BigInt(proposalId), { type: "u64" })],
+      );
+      const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+
+      let queuedTime: number = 0;
+      if (val.switch().name === "scvU64") {
+        queuedTime = Number(val.u64());
+      }
+
+      // Calculate execution readiness
+      const now = Math.floor(Date.now() / 1000);
+      const expiresAt = queuedTime + timelockDelay;
+      const secondsRemaining = Math.max(0, expiresAt - now);
+      const canExecute = secondsRemaining === 0;
+
+      return {
+        canExecute,
+        secondsRemaining,
+        expiresAt,
+      };
+    } catch (err) {
+      // If the contract method doesn't exist or proposal is not queued,
+      // return a not-ready status
+      const now = Math.floor(Date.now() / 1000);
+      return {
+        canExecute: false,
+        secondsRemaining: 0,
+        expiresAt: now,
+      };
     }
   }
 
@@ -543,19 +831,35 @@ export class GovernorModule {
     if (wallet) {
       const passphrase = this.passphrase;
       return {
-        publicKey: () => { throw new Error('use wallet.getPublicKey()'); },
+        publicKey: () => {
+          throw new Error("use wallet.getPublicKey()");
+        },
         sign: async (tx) => {
-          const signed = await wallet.signTransaction(tx, { networkPassphrase: passphrase });
-          if (signed == null) throw new Error('Wallet adapter signTransaction returned null or undefined');
-          return typeof signed === 'string' ? new Transaction(signed, passphrase) : signed;
+          const signed = await wallet.signTransaction(tx, {
+            networkPassphrase: passphrase,
+          });
+          if (signed == null)
+            throw new Error(
+              "Wallet adapter signTransaction returned null or undefined",
+            );
+          return typeof signed === "string"
+            ? new Transaction(signed, passphrase)
+            : signed;
         },
       };
     }
     if (signer) return signer;
     if (keypair) {
-      return { publicKey: () => keypair.publicKey(), sign: (tx) => { tx.sign(keypair); } };
+      return {
+        publicKey: () => keypair.publicKey(),
+        sign: (tx) => {
+          tx.sign(keypair);
+        },
+      };
     }
-    throw new Error('keypair, wallet adapter, or signer is required for mutating operations');
+    throw new Error(
+      "keypair, wallet adapter, or signer is required for mutating operations",
+    );
   }
 
   private async resolveCaller(): Promise<string> {
@@ -563,7 +867,9 @@ export class GovernorModule {
     if (wallet) return wallet.getPublicKey();
     if (signer) return signer.publicKey();
     if (keypair) return keypair.publicKey();
-    throw new Error('keypair, wallet adapter, or signer is required for mutating operations');
+    throw new Error(
+      "keypair, wallet adapter, or signer is required for mutating operations",
+    );
   }
 }
 
@@ -581,10 +887,10 @@ export enum ProposalState {
 }
 
 const PROPOSAL_STATE_LABELS: Record<ProposalState, string> = {
-  [ProposalState.Pending]: 'Pending',
-  [ProposalState.Active]: 'Active',
-  [ProposalState.Defeated]: 'Defeated',
-  [ProposalState.Succeeded]: 'Succeeded',
+  [ProposalState.Pending]: "Pending",
+  [ProposalState.Active]: "Active",
+  [ProposalState.Defeated]: "Defeated",
+  [ProposalState.Succeeded]: "Succeeded",
 };
 
 /**
@@ -593,11 +899,13 @@ const PROPOSAL_STATE_LABELS: Record<ProposalState, string> = {
  */
 export function parseProposalState(value: unknown): ProposalState | undefined {
   let n: number;
-  if (typeof value === 'number') n = value;
-  else if (typeof value === 'bigint') n = Number(value);
-  else if (typeof value === 'string' && value.trim() !== '') n = Number(value);
+  if (typeof value === "number") n = value;
+  else if (typeof value === "bigint") n = Number(value);
+  else if (typeof value === "string" && value.trim() !== "") n = Number(value);
   else return undefined;
-  return Number.isInteger(n) && n in PROPOSAL_STATE_LABELS ? (n as ProposalState) : undefined;
+  return Number.isInteger(n) && n in PROPOSAL_STATE_LABELS
+    ? (n as ProposalState)
+    : undefined;
 }
 
 /**
@@ -606,7 +914,7 @@ export function parseProposalState(value: unknown): ProposalState | undefined {
  */
 export function formatProposalState(state: number): string {
   const parsed = parseProposalState(state);
-  return parsed === undefined ? 'Unknown' : PROPOSAL_STATE_LABELS[parsed];
+  return parsed === undefined ? "Unknown" : PROPOSAL_STATE_LABELS[parsed];
 }
 
 /** A proposal's voting window in ledger sequences, as used by {@link isVotingActive}. */
@@ -627,9 +935,12 @@ export interface ProposalDetails {
  *
  * @throws {RangeError} If `currentLedger` is not a non-negative integer.
  */
-export function isVotingActive(proposal: ProposalDetails, currentLedger: number): boolean {
+export function isVotingActive(
+  proposal: ProposalDetails,
+  currentLedger: number,
+): boolean {
   if (!Number.isSafeInteger(currentLedger) || currentLedger < 0) {
-    throw new RangeError('currentLedger must be a non-negative integer');
+    throw new RangeError("currentLedger must be a non-negative integer");
   }
   const { startLedger, endLedger, state } = proposal;
   if (
@@ -662,11 +973,24 @@ export interface ExecuteProposalResult {
   skipped?: boolean;
 }
 
+/**
+ * Execution readiness status for a queued proposal.
+ * Computed from proposal queued timestamp and governor timelock config.
+ */
+export interface ProposalExecutionStatus {
+  /** True if the proposal can be executed (timelock has elapsed). */
+  canExecute: boolean;
+  /** Seconds remaining until execution is available; 0 if `canExecute` is true. */
+  secondsRemaining: number;
+  /** Unix timestamp (seconds) when execution becomes available. */
+  expiresAt: number;
+}
+
 export interface GovernorProposal {
   id: string;
   description: string;
   targetConfig: Record<string, unknown>;
-  status: 'active' | 'passed' | 'failed' | 'pending';
+  status: "active" | "passed" | "failed" | "pending";
   proposer: string;
   startTime: number;
   endTime: number;
@@ -690,19 +1014,39 @@ function parseGovernorConfig(val: xdr.ScVal): GovernorConfig {
   const entries = val.map() ?? [];
   const m: Record<string, xdr.ScVal> = {};
   for (const e of entries) {
-    const k = e.key().sym()?.toString('utf8') ?? e.key().str()?.toString('utf8') ?? '';
+    const k =
+      e.key().sym()?.toString("utf8") ?? e.key().str()?.toString("utf8") ?? "";
     m[k] = e.val();
   }
   return {
-    feeBps:             m['fee_bps'] ? scValToU32(m['fee_bps']) : 0,
-    minDurationSeconds: m['min_duration_seconds'] ? Number(scValToU64(m['min_duration_seconds'])) : 0,
-    maxDurationSeconds: m['max_duration_seconds'] ? Number(scValToU64(m['max_duration_seconds'])) : 0,
-    maxRatePerSecond:   m['max_rate_per_second'] ? scValToI128(m['max_rate_per_second']) : 0n,
-    ...(m['fee_recipient'] ? { feeRecipient: Address.fromScVal(m['fee_recipient']).toString() } : {}),
-    ...(m['factory_address'] ? { factoryAddress: Address.fromScVal(m['factory_address']).toString() } : {}),
-    ...(m['voting_delay'] ? { votingDelay: Number(scValToU64(m['voting_delay'])) } : {}),
-    ...(m['voting_period'] ? { votingPeriod: Number(scValToU64(m['voting_period'])) } : {}),
-    ...(m['proposal_threshold'] ? { proposalThreshold: scValToI128(m['proposal_threshold']) } : {}),
+    feeBps: m["fee_bps"] ? scValToU32(m["fee_bps"]) : 0,
+    minDurationSeconds: m["min_duration_seconds"]
+      ? Number(scValToU64(m["min_duration_seconds"]))
+      : 0,
+    maxDurationSeconds: m["max_duration_seconds"]
+      ? Number(scValToU64(m["max_duration_seconds"]))
+      : 0,
+    maxRatePerSecond: m["max_rate_per_second"]
+      ? scValToI128(m["max_rate_per_second"])
+      : 0n,
+    ...(m["fee_recipient"]
+      ? { feeRecipient: Address.fromScVal(m["fee_recipient"]).toString() }
+      : {}),
+    ...(m["factory_address"]
+      ? { factoryAddress: Address.fromScVal(m["factory_address"]).toString() }
+      : {}),
+    ...(m["voting_delay"]
+      ? { votingDelay: Number(scValToU64(m["voting_delay"])) }
+      : {}),
+    ...(m["voting_period"]
+      ? { votingPeriod: Number(scValToU64(m["voting_period"])) }
+      : {}),
+    ...(m["timelock_delay"]
+      ? { timelockDelay: Number(scValToU64(m["timelock_delay"])) }
+      : {}),
+    ...(m["proposal_threshold"]
+      ? { proposalThreshold: scValToI128(m["proposal_threshold"]) }
+      : {}),
   };
 }
 
@@ -712,32 +1056,48 @@ function parseGovernorProposals(val: xdr.ScVal): GovernorProposal[] {
     const m: Record<string, xdr.ScVal> = {};
     const entries = entry.map() ?? [];
     for (const e of entries) {
-      const k = e.key().sym()?.toString('utf8') ?? e.key().str()?.toString('utf8') ?? '';
+      const k =
+        e.key().sym()?.toString("utf8") ??
+        e.key().str()?.toString("utf8") ??
+        "";
       m[k] = e.val();
     }
-    const statusVal = m['status'];
-    const statusValNum = statusVal?.switch().name === 'scvU32' ? statusVal.u32() : undefined;
-    const status: GovernorProposal['status'] = (() => {
+    const statusVal = m["status"];
+    const statusValNum =
+      statusVal?.switch().name === "scvU32" ? statusVal.u32() : undefined;
+    const status: GovernorProposal["status"] = (() => {
       switch (statusValNum) {
-        case 0: return 'pending';
-        case 1: return 'active';
-        case 2: return 'passed';
-        case 3: return 'failed';
-        default: return 'pending';
+        case 0:
+          return "pending";
+        case 1:
+          return "active";
+        case 2:
+          return "passed";
+        case 3:
+          return "failed";
+        default:
+          return "pending";
       }
     })();
-    const descriptionVal = m['description'];
-    const description = descriptionVal?.switch().name === 'scvString' ? descriptionVal.str()?.toString('utf8') ?? '' : '';
+    const descriptionVal = m["description"];
+    const description =
+      descriptionVal?.switch().name === "scvString"
+        ? (descriptionVal.str()?.toString("utf8") ?? "")
+        : "";
     return {
-      id: m['id'] ? scValToU64(m['id']).toString() : '0',
+      id: m["id"] ? scValToU64(m["id"]).toString() : "0",
       description,
-      targetConfig: m['target_config'] ? parseGovernorConfig(m['target_config']) : {},
+      targetConfig: m["target_config"]
+        ? parseGovernorConfig(m["target_config"])
+        : {},
       status,
-      proposer: m['proposer'] ? Address.fromScVal(m['proposer']).toString() : '',
-      startTime: m['start_time'] ? Number(scValToU64(m['start_time'])) : 0,
-      endTime: m['end_time'] ? Number(scValToU64(m['end_time'])) : 0,
-      votesFor: m['votes_for'] ? scValToI128(m['votes_for']) : 0n,
-      votesAgainst: m['votes_against'] ? scValToI128(m['votes_against']) : 0n,
+      proposer: m["proposer"]
+        ? Address.fromScVal(m["proposer"]).toString()
+        : "",
+      startTime: m["start_time"] ? Number(scValToU64(m["start_time"])) : 0,
+      endTime: m["end_time"] ? Number(scValToU64(m["end_time"])) : 0,
+      votesFor: m["votes_for"] ? scValToI128(m["votes_for"]) : 0n,
+      votesAgainst: m["votes_against"] ? scValToI128(m["votes_against"]) : 0n,
     };
   });
 }

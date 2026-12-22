@@ -180,7 +180,9 @@ export type StreamMetadataURI = string & { readonly __brand: unique symbol };
 /**
  * Type guard to check if a value is a valid StreamMetadataURI (non-empty string).
  */
-export function isStreamMetadataURI(value: unknown): value is StreamMetadataURI {
+export function isStreamMetadataURI(
+  value: unknown,
+): value is StreamMetadataURI {
   return typeof value === "string" && value.length > 0;
 }
 
@@ -294,7 +296,10 @@ export interface SteppedSchedule {
 }
 
 /** Vesting schedule for a stream: linear, cliff, or stepped. */
-export type StreamScheduleConfig = LinearSchedule | CliffSchedule | SteppedSchedule;
+export type StreamScheduleConfig =
+  | LinearSchedule
+  | CliffSchedule
+  | SteppedSchedule;
 
 export interface ConduitConfig {
   /** Network to connect to */
@@ -425,10 +430,14 @@ export enum StreamStatus {
   Cancelled = "Cancelled",
 }
 
-export function deriveStreamStatus(stream: StreamInfo, now: number): StreamStatus {
+export function deriveStreamStatus(
+  stream: StreamInfo,
+  now: number,
+): StreamStatus {
   if (stream.cancelled) return StreamStatus.Cancelled;
   if (stream.paused) return StreamStatus.Paused;
-  if (stream.endTime !== 0 && now >= stream.endTime) return StreamStatus.Completed;
+  if (stream.endTime !== 0 && now >= stream.endTime)
+    return StreamStatus.Completed;
   if (now < stream.startTime) return StreamStatus.Created;
   return StreamStatus.Active;
 }
@@ -615,6 +624,7 @@ export interface GovernorConfig {
   factoryAddress?: string;
   votingDelay?: number;
   votingPeriod?: number;
+  timelockDelay?: number;
   proposalThreshold?: bigint;
 }
 
@@ -1143,7 +1153,14 @@ export {
 } from "../errors.js";
 export type { ConduitContract } from "../errors.js";
 
-import type { StreamErrorCode, FactoryErrorCode, GovernorErrorCode } from "../errors.js";
+import type {
+  StreamErrorCode,
+  FactoryErrorCode,
+  GovernorErrorCode,
+} from "../errors.js";
 
 /** Any known contract error code, across all three contracts. */
-export type AnyContractErrorCode = StreamErrorCode | FactoryErrorCode | GovernorErrorCode;
+export type AnyContractErrorCode =
+  | StreamErrorCode
+  | FactoryErrorCode
+  | GovernorErrorCode;

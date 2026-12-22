@@ -458,6 +458,7 @@ export {
   ProposalState,
   parseProposalState,
   formatProposalState,
+  VoteType,
   isVotingActive,
 } from "./governor.js";
 export type {
@@ -498,6 +499,7 @@ export type {
   ExecuteProposalResult,
   ExecuteProposalsOptions,
   ProposalDetails,
+  ProposalExecutionStatus,
 } from "./governor.js";
 // Progress reporting, latency percentiles and bounded memoization (additive helpers)
 export {
