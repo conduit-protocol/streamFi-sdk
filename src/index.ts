@@ -334,6 +334,12 @@ export {
 } from "./soroban.js";
 export type { BuildContractCallTxOptions } from "./soroban.js";
 export { waitForConfirmation } from "./soroban.js";
+export {
+  INITIAL_CONFIRMATION_POLL_INTERVAL_MS,
+  STEADY_CONFIRMATION_POLL_INTERVAL_MS,
+  DEFAULT_CONFIRMATION_POLL_INTERVAL_MS,
+  DEFAULT_CONFIRMATION_MAX_ATTEMPTS,
+} from "./soroban.js";
 export type {
   WaitForConfirmationOptions,
   ConfirmedTransaction,
@@ -468,6 +474,8 @@ export {
   subscribeToStreams,
   getStreamHistory,
   parseStreamEvent,
+  decodeProtocolEvent,
+  iterateEvents,
   replayEvents,
   filterStreamEvents,
   matchesStreamEventFilter,
@@ -475,6 +483,15 @@ export {
   filterCliffReachedEvents,
 } from "./events.js";
 export type { StreamEventFilter } from "./events.js";
+export type {
+  IterateEventsOptions,
+  ProtocolEvent,
+  ProtocolStreamEvent,
+  ProtocolFactoryEvent,
+  ProtocolVaultEvent,
+  ProtocolGovernorEvent,
+  ProtocolUnknownEvent,
+} from "./events.js";
 export type {
   GovernorProposal,
   ExecuteProposalResult,
