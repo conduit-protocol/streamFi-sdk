@@ -401,6 +401,22 @@ export interface ConduitConfig {
   requestTimeoutMs?: number;
 }
 
+/**
+ * Union type representing the lifecycle state of a stream (#1147).
+ *
+ * - `Pending`   — stream is created but has not yet started.
+ * - `Active`    — stream is live and funds are flowing.
+ * - `Paused`    — stream clock is frozen by the sender.
+ * - `Depleted`  — stream has exhausted its deposit.
+ * - `Canceled`  — stream was cancelled by the sender or force-cancelled by the recipient.
+ */
+export type StreamStatusLiteral =
+  | 'Pending'
+  | 'Active'
+  | 'Paused'
+  | 'Depleted'
+  | 'Canceled';
+
 export enum StreamStatus {
   Created = "Created",
   Active = "Active",

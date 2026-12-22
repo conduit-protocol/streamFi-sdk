@@ -152,6 +152,73 @@ export class VaultModule {
   }
 
   /**
+   * Query the reserved and available token balances held in the DripVault
+   * contract for a given token (#1338).
+   *
+   * Calls the `get_token_balance` view function on the vault contract, which
+   * returns a map/struct with `reserved` (funds locked in active streams) and
+   * `available` (funds not yet assigned to any stream). Both values are in the
+   * token's smallest denomination (stroops for XLM, raw units for SAC tokens).
+   *
+   * @param tokenAddress - Token contract address to query.
+   * @param signal       - Optional abort signal; rejects with `AbortError` when triggered.
+   * @returns `{ reserved: bigint, available: bigint }`
+   * @throws {TypeError}  when `tokenAddress` is not a non-empty C-prefixed string.
+   * @throws {Error}      when `vaultAddress` is not configured.
+   */
+  async getVaultTokenBalance(
+    tokenAddress: string,
+    signal?: AbortSignal,
+  ): Promise<{ reserved: bigint; available: bigint }> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (typeof tokenAddress !== 'string' || tokenAddress.length === 0) {
+      throw new TypeError('tokenAddress must be a non-empty string');
+    }
+    if (!tokenAddress.startsWith('C')) {
+      throw new TypeError(
+        `tokenAddress must be a Soroban contract address (starts with "C"); got "${tokenAddress}"`,
+      );
+    }
+    if (!this.vaultId) {
+      throw new Error(
+        `ConduitConfig.vaultAddress is required (no default DripVault is known for network "${this.network}").`,
+      );
+    }
+
+    const tokenAddr = Address.fromString(tokenAddress);
+    const tx = await buildContractCallTx(
+      this.rpcUrl,
+      this.passphrase,
+      this.callerAddr,
+      this.vaultId,
+      'get_token_balance',
+      [tokenAddr.toScVal()],
+    );
+    const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+
+    // The contract returns a map: { reserved: i128, available: i128 }
+    let reserved = 0n;
+    let available = 0n;
+
+    if (val.switch().name === 'scvMap') {
+      for (const entry of val.map() ?? []) {
+        const k = entry.key().switch().name === 'scvSymbol'
+          ? entry.key().sym().toString()
+          : null;
+        const rawVal = entry.val();
+        const isI128 = rawVal.switch().name === 'scvI128';
+        const bigintVal = isI128
+          ? (BigInt(rawVal.i128().hi().toString()) << 64n) + BigInt(rawVal.i128().lo().toString())
+          : 0n;
+        if (k === 'reserved') reserved = bigintVal;
+        if (k === 'available') available = bigintVal;
+      }
+    }
+
+    return { reserved, available };
+  }
+
+  /**
    * Simulate a deposit of `amount` tokens into the DripVault (#1350).
    *
    * Validates that `tokenAddress` and `recipientAddress` are valid Stellar

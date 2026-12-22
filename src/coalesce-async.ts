@@ -149,6 +149,129 @@ export function coalesceInFlight<K, V>(
   return promise;
 }
 
+// ── Per-caller AbortSignal tracking (#1245) ───────────────────────────────────
+// Maps each shared in-flight promise to the set of per-caller AbortControllers
+// that back the subscriber promises. The underlying fetch is only aborted once
+// every subscriber has aborted.
+
+interface SubscriberEntry<V> {
+  subscribers: Set<AbortController>;
+  sharedController: AbortController;
+  sharedPromise: Promise<V>;
+}
+
+const _subscriberMap = new WeakMap<Map<unknown, unknown>, Map<unknown, SubscriberEntry<unknown>>>();
+
+function getSubscriberEntries<K, V>(
+  inFlight: Map<K, Promise<V>>,
+): Map<K, SubscriberEntry<V>> {
+  let entries = _subscriberMap.get(inFlight as Map<unknown, unknown>);
+  if (!entries) {
+    entries = new Map();
+    _subscriberMap.set(inFlight as Map<unknown, unknown>, entries);
+  }
+  return entries as Map<K, SubscriberEntry<V>>;
+}
+
+/**
+ * Like {@link coalesceInFlight}, but supports per-caller {@link AbortSignal}
+ * (#1245). When one caller aborts, the underlying in-flight promise is not
+ * cancelled — only once every active subscriber has aborted is the shared
+ * fetch aborted. The aborting caller immediately receives an `AbortError`.
+ *
+ * This prevents an unmounting component from cancelling a request that other
+ * sibling views are still waiting for.
+ */
+export function coalesceInFlightWithSignal<K, V>(
+  inFlight: Map<K, Promise<V>>,
+  key: K,
+  fn: (signal: AbortSignal) => Promise<V>,
+  callerSignal?: AbortSignal,
+  options: Pick<CoalesceOptions, 'maxQueueDepth'> = {},
+): Promise<V> {
+  if (callerSignal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+
+  const entries = getSubscriberEntries(inFlight);
+  const existing = entries.get(key);
+
+  if (existing) {
+    // Join the existing in-flight request.
+    const callerController = new AbortController();
+    existing.subscribers.add(callerController);
+
+    const unsubscribe = () => {
+      existing.subscribers.delete(callerController);
+      // Abort the shared fetch only when every subscriber has aborted.
+      if (existing.subscribers.size === 0) {
+        existing.sharedController.abort();
+      }
+    };
+
+    if (callerSignal) {
+      callerSignal.addEventListener('abort', () => {
+        callerController.abort(callerSignal.reason);
+        unsubscribe();
+      }, { once: true });
+    }
+
+    // Return a promise that rejects for this caller when their signal aborts,
+    // but does not affect other subscribers.
+    return new Promise<V>((resolve, reject) => {
+      if (callerController.signal.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      callerController.signal.addEventListener('abort', () => {
+        reject(new DOMException('Aborted', 'AbortError'));
+      }, { once: true });
+      existing.sharedPromise.then(resolve, reject);
+    });
+  }
+
+  // No in-flight entry yet — start one.
+  const limit = queueLimit(options.maxQueueDepth);
+  if (limit !== undefined && inFlight.size >= limit) {
+    return Promise.reject(new CoalesceQueueFullError(limit));
+  }
+
+  const sharedController = new AbortController();
+  const callerController = new AbortController();
+  const subscribers = new Set<AbortController>([callerController]);
+
+  const sharedPromise = fn(sharedController.signal);
+
+  const entry: SubscriberEntry<V> = { subscribers, sharedController, sharedPromise };
+  entries.set(key, entry);
+  inFlight.set(key, sharedPromise);
+
+  const evict = () => {
+    if (inFlight.get(key) === sharedPromise) inFlight.delete(key);
+    entries.delete(key);
+  };
+  sharedPromise.then(evict, evict);
+
+  if (callerSignal) {
+    callerSignal.addEventListener('abort', () => {
+      callerController.abort(callerSignal.reason);
+      subscribers.delete(callerController);
+      if (subscribers.size === 0) sharedController.abort();
+    }, { once: true });
+  }
+
+  return new Promise<V>((resolve, reject) => {
+    if (callerController.signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    callerController.signal.addEventListener('abort', () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+    }, { once: true });
+    sharedPromise.then(resolve, reject);
+  });
+}
+
 /**
  * A stateful wrapper around {@link coalesceInFlight} (#1186).
  *
