@@ -11,8 +11,17 @@ export {
   isStreamCancellableByAccount,
   simulateWithdraw,
   getRemainingVestingSeconds,
+  estimateWithdrawableBalance,
+  cancelStream,
+  pauseStream,
+  resumeStream,
 } from "./streams.js";
-export type { SimulatedWithdraw, SimulateWithdrawOptions } from "./streams.js";
+export type {
+  SimulatedWithdraw,
+  SimulateWithdrawOptions,
+  CancelStreamResult,
+  StreamToggleResult,
+} from "./streams.js";
 export { StreamBuilder, ConduitBatcher } from "./builder.js";
 export type { SimulateOptions, SimulationResult } from "./builder.js";
 export type {
@@ -483,8 +492,12 @@ export {
   matchesStreamEventFilter,
   createRecipientEventFilter,
   filterCliffReachedEvents,
+  StreamEventFilterBuilder,
 } from "./events.js";
-export type { StreamEventFilter } from "./events.js";
+export type {
+  StreamEventFilter,
+  BuiltEventFilter,
+} from "./events.js";
 export type {
   IterateEventsOptions,
   ProtocolEvent,
