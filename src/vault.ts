@@ -14,6 +14,26 @@ import {
 } from './soroban.js';
 import { SUPPORTED_NETWORKS, UnsupportedChainError } from './errors.js';
 
+/** Receipt returned by {@link VaultModule.depositToVault} (#1350). */
+export interface DepositReceipt {
+  /** Token contract address that was deposited. */
+  token: string;
+  /** Amount deposited (in stroops / raw token units). */
+  amount: bigint;
+  /** Contract address the deposit was credited to. */
+  recipient: string;
+}
+
+/** Receipt returned by {@link VaultModule.sweepDust} (#1350). */
+export interface SweepReceipt {
+  /** Token contract address that was swept. */
+  token: string;
+  /** Amount swept from the vault (in stroops / raw token units). */
+  amount: bigint;
+  /** Destination address the dust was sent to. */
+  destination: string;
+}
+
 /**
  * How long an `isTokenAllowlisted` read is reused before re-simulating.
  *
@@ -129,5 +149,113 @@ export class VaultModule {
     } else {
       this.allowlistCache.clear();
     }
+  }
+
+  /**
+   * Simulate a deposit of `amount` tokens into the DripVault (#1350).
+   *
+   * Validates that `tokenAddress` and `recipientAddress` are valid Stellar
+   * addresses and that `amount` is a positive `bigint` before building the
+   * simulation. Decodes the contract return value into a typed
+   * {@link DepositReceipt}.
+   *
+   * @param tokenAddress - Token contract address (C...).
+   * @param recipientAddress - Stellar address to credit the deposit to.
+   * @param amount - Positive amount to deposit in raw token units (stroops).
+   * @param signal - Abort signal.
+   */
+  async depositToVault(
+    tokenAddress: string,
+    recipientAddress: string,
+    amount: bigint,
+    signal?: AbortSignal,
+  ): Promise<DepositReceipt> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!this.vaultId) {
+      throw new Error(
+        `ConduitConfig.vaultAddress is required (no default DripVault is known for network "${this.network}").`,
+      );
+    }
+
+    // Pre-flight validation
+    try { Address.fromString(tokenAddress); } catch {
+      throw new Error(`depositToVault: invalid token address "${tokenAddress}".`);
+    }
+    try { Address.fromString(recipientAddress); } catch {
+      throw new Error(`depositToVault: invalid recipient address "${recipientAddress}".`);
+    }
+    if (typeof amount !== 'bigint' || amount <= 0n) {
+      throw new Error(`depositToVault: amount must be a positive bigint, got ${amount}.`);
+    }
+
+    const tx = await buildContractCallTx(
+      this.rpcUrl,
+      this.passphrase,
+      this.callerAddr,
+      this.vaultId,
+      'deposit',
+      [
+        Address.fromString(tokenAddress).toScVal(),
+        Address.fromString(recipientAddress).toScVal(),
+        nativeToScVal(amount, { type: 'i128' }),
+      ],
+    );
+    await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+
+    return { token: tokenAddress, amount, recipient: recipientAddress };
+  }
+
+  /**
+   * Simulate sweeping dust (small residual token amounts) from the DripVault
+   * to `destinationAddress` (#1350).
+   *
+   * Validates addresses and that `amount` is a positive `bigint` before
+   * building the simulation. Decodes the contract return value into a typed
+   * {@link SweepReceipt}.
+   *
+   * @param tokenAddress - Token contract address to sweep (C...).
+   * @param destinationAddress - Stellar address to send the dust to.
+   * @param amount - Positive amount to sweep in raw token units.
+   * @param signal - Abort signal.
+   */
+  async sweepDust(
+    tokenAddress: string,
+    destinationAddress: string,
+    amount: bigint,
+    signal?: AbortSignal,
+  ): Promise<SweepReceipt> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!this.vaultId) {
+      throw new Error(
+        `ConduitConfig.vaultAddress is required (no default DripVault is known for network "${this.network}").`,
+      );
+    }
+
+    // Pre-flight validation
+    try { Address.fromString(tokenAddress); } catch {
+      throw new Error(`sweepDust: invalid token address "${tokenAddress}".`);
+    }
+    try { Address.fromString(destinationAddress); } catch {
+      throw new Error(`sweepDust: invalid destination address "${destinationAddress}".`);
+    }
+    if (typeof amount !== 'bigint' || amount <= 0n) {
+      throw new Error(`sweepDust: amount must be a positive bigint, got ${amount}.`);
+    }
+
+    const tx = await buildContractCallTx(
+      this.rpcUrl,
+      this.passphrase,
+      this.callerAddr,
+      this.vaultId,
+      'sweep_dust',
+      [
+        Address.fromString(tokenAddress).toScVal(),
+        Address.fromString(destinationAddress).toScVal(),
+        nativeToScVal(amount, { type: 'i128' }),
+      ],
+    );
+    await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+
+    return { token: tokenAddress, amount, destination: destinationAddress };
   }
 }

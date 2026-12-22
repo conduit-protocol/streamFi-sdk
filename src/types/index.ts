@@ -610,6 +610,26 @@ export interface FactoryConfig {
   feeRecipient?: string;
 }
 
+/** Aggregate stream counters returned by `FactoryModule.getFactoryMetrics()` (#1348). */
+export interface FactoryMetrics {
+  /** Total number of streams ever created through this factory. */
+  totalCreated: bigint;
+  /** Number of currently active streams. */
+  activeCount: bigint;
+  /** Number of currently paused streams. */
+  pausedCount: bigint;
+  /** Number of canceled streams. */
+  canceledCount: bigint;
+}
+
+/** Protocol fee configuration returned by `FactoryModule.getProtocolFeeConfig()` (#1349). */
+export interface ProtocolFeeConfig {
+  /** Fee in basis points (always within [0, 10_000]). */
+  feeBps: number;
+  /** Address the fee is paid to, or `null` when no recipient is configured. */
+  recipient: string | null;
+}
+
 // ── Events ──────────────────────────────────────────────────────────────────
 
 /**

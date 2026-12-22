@@ -1357,3 +1357,227 @@ export function filterCliffReachedEvents(
     )
     .map((event) => event.event);
 }
+
+// ── Cursor-based async event iterator (#1237) ────────────────────────────────
+
+export interface IterateEventsOptions {
+  /**
+   * Contract address(es) to filter by. Passed directly to `getEvents`
+   * `filters[].contractIds`.
+   */
+  contractIds: string[];
+  /**
+   * Ledger to start from. Required when no `cursor` is provided.
+   * Ignored when `cursor` is set.
+   */
+  startLedger?: number;
+  /**
+   * Resume pagination from a previous cursor. When set, `startLedger` is
+   * ignored.
+   */
+  cursor?: string;
+  /**
+   * Events per page. Defaults to {@link DEFAULT_HISTORY_PAGE_SIZE}.
+   * Capped at {@link MAX_HISTORY_PAGE_SIZE}.
+   */
+  pageSize?: number;
+  /**
+   * Maximum number of pages to fetch before the iterator stops. Defaults to
+   * {@link DEFAULT_REPLAY_MAX_PAGES}. Useful as a safety cap for large
+   * backfills.
+   */
+  maxPages?: number;
+}
+
+/**
+ * Async generator that paginates through historical Soroban contract events
+ * following RPC cursors automatically, yielding one raw
+ * `SorobanRpc.Api.EventResponse` at a time.
+ *
+ * Full-history backfills become a simple `for await` loop — no manual cursor
+ * tracking needed (#1237). The iterator stops when the RPC returns fewer
+ * events than the requested page size (the last page), or when `maxPages` is
+ * reached.
+ *
+ * @example
+ * ```ts
+ * for await (const event of iterateEvents(rpcUrl, {
+ *   contractIds: [streamAddress],
+ *   startLedger: 1_000_000,
+ * })) {
+ *   const decoded = decodeProtocolEvent(event);
+ *   // process decoded …
+ * }
+ * ```
+ */
+export async function* iterateEvents(
+  rpcUrl: string,
+  options: IterateEventsOptions,
+): AsyncGenerator<SorobanRpc.Api.EventResponse> {
+  const pageSize = Math.min(
+    options.pageSize ?? DEFAULT_HISTORY_PAGE_SIZE,
+    MAX_HISTORY_PAGE_SIZE,
+  );
+  const maxPages = options.maxPages ?? DEFAULT_REPLAY_MAX_PAGES;
+  const filters = [
+    { type: "contract" as const, contractIds: options.contractIds },
+  ];
+
+  const server = createRpcServer(rpcUrl);
+  let cursor: string | undefined = options.cursor;
+  let startLedger: number | undefined = options.startLedger;
+  let pagesFetched = 0;
+
+  for (;;) {
+    if (pagesFetched >= maxPages) break;
+
+    const request: SorobanRpc.Server.GetEventsRequest = cursor
+      ? { cursor, filters, limit: pageSize }
+      : { startLedger: startLedger ?? 1, filters, limit: pageSize };
+
+    const response = await server.getEvents(request);
+    pagesFetched += 1;
+
+    for (const event of response.events) {
+      yield event;
+    }
+
+    // Advance cursor from the response (SDK type omits it; read defensively).
+    const responseCursor = (response as { cursor?: string }).cursor;
+    const lastEvent = response.events[response.events.length - 1];
+    const nextCursor = responseCursor ?? lastEvent?.pagingToken;
+
+    // Stop when the page is not full (we've reached the tip of the chain)
+    // or when no cursor is available to advance.
+    if (response.events.length < pageSize || !nextCursor) break;
+
+    cursor = nextCursor;
+    startLedger = undefined; // cursor takes precedence from here
+  }
+}
+
+// ── Protocol-wide typed event decoder (#1236) ─────────────────────────────────
+
+/**
+ * Known factory contract event topics emitted by the stream-factory contract.
+ * Each is a Soroban `symbol_short!()` value published as `topics[0]`.
+ */
+const FACTORY_TOPICS = new Set(["created"]);
+
+/**
+ * Known vault contract event topics.
+ */
+const VAULT_TOPICS = new Set(["deposited", "withdrawn", "rebalanced"]);
+
+/**
+ * Known governor contract event topics.
+ */
+const GOVERNOR_TOPICS = new Set([
+  "proposed",
+  "voted",
+  "executed",
+  "canceled",
+  "queued",
+]);
+
+/** A raw event decoded as a stream contract event. */
+export type ProtocolStreamEvent = { contract: "stream" } & StreamEvent;
+
+/** A raw event originating from the factory contract (topic not decoded further). */
+export interface ProtocolFactoryEvent {
+  contract: "factory";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/** A raw event originating from a vault contract. */
+export interface ProtocolVaultEvent {
+  contract: "vault";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/** A raw event originating from the governor contract. */
+export interface ProtocolGovernorEvent {
+  contract: "governor";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/** An event whose topic is not recognised by any known contract decoder. */
+export interface ProtocolUnknownEvent {
+  contract: "unknown";
+  topic: string;
+  raw: SorobanRpc.Api.EventResponse;
+}
+
+/**
+ * A discriminated union over every event emitted by the StreamFi protocol —
+ * stream, factory, vault, and governor contracts. The `contract` field
+ * narrows the branch; stream events are further typed through `kind`.
+ *
+ * @example
+ * ```ts
+ * const ev = decodeProtocolEvent(raw);
+ * switch (ev.contract) {
+ *   case 'stream':
+ *     if (ev.kind === 'withdrawn') console.log(ev.event.amount);
+ *     break;
+ *   case 'factory':
+ *     console.log('factory event:', ev.topic);
+ *     break;
+ *   case 'vault':
+ *     console.log('vault event:', ev.topic);
+ *     break;
+ *   case 'governor':
+ *     console.log('governor event:', ev.topic);
+ *     break;
+ *   case 'unknown':
+ *     console.log('unrecognised topic:', ev.topic);
+ *     break;
+ * }
+ * ```
+ */
+export type ProtocolEvent =
+  | ProtocolStreamEvent
+  | ProtocolFactoryEvent
+  | ProtocolVaultEvent
+  | ProtocolGovernorEvent
+  | ProtocolUnknownEvent;
+
+/**
+ * Decode a raw Soroban `EventResponse` into a typed {@link ProtocolEvent}.
+ *
+ * The decoder first attempts to parse the event as a stream contract event
+ * using {@link parseStreamEvent}. When that recognises the topic, the result
+ * is tagged `contract: "stream"`. For topics associated with the factory,
+ * vault, or governor contracts the event is tagged accordingly and the raw
+ * payload is preserved for callers that need it. Any unrecognised topic
+ * returns `contract: "unknown"`.
+ *
+ * This satisfies #1236: a single entry point returning a TypeScript
+ * discriminated union with full autocomplete over decoded protocol events.
+ */
+export function decodeProtocolEvent(
+  raw: SorobanRpc.Api.EventResponse,
+): ProtocolEvent {
+  // Attempt stream decoding first — it covers the most topics.
+  const streamEvent = parseStreamEvent(raw);
+  if (streamEvent !== null) {
+    return { contract: "stream", ...streamEvent };
+  }
+
+  const topic =
+    raw.topic[0]?.sym()?.toString() ?? raw.topic[0]?.str()?.toString() ?? "";
+
+  if (FACTORY_TOPICS.has(topic)) {
+    return { contract: "factory", topic, raw };
+  }
+  if (VAULT_TOPICS.has(topic)) {
+    return { contract: "vault", topic, raw };
+  }
+  if (GOVERNOR_TOPICS.has(topic)) {
+    return { contract: "governor", topic, raw };
+  }
+  return { contract: "unknown", topic, raw };
+}

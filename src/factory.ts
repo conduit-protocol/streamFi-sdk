@@ -3,8 +3,7 @@
  */
 
 import { nativeToScVal, xdr, Address, hash, StrKey } from '@stellar/stellar-sdk';
-import type { ConduitConfig, FactoryConfig, StreamData, StreamInfo } from './types/index.js';
-import { StreamStatus, deriveStreamStatus } from './types/index.js';
+import type { ConduitConfig, FactoryConfig, FactoryMetrics, ProtocolFeeConfig, StreamData, StreamInfo } from './types/index.js';
 import type { WalletAdapter } from './adapters/types.js';
 import { KeypairWalletAdapter } from './adapters/keypair.js';
 import { ZERO_ADDR, DEFAULT_LIST_LIMIT, clampListLimit, clampOffset } from './constants.js';
@@ -789,6 +788,99 @@ export class FactoryModule {
   /** Drop the cached `getFactoryConfig()` read so the next call re-simulates. */
   clearFactoryConfigCache(): void {
     this.factoryConfigCache = undefined;
+  }
+
+  /**
+   * Fetch aggregate stream counters from the DripFactory contract (#1348).
+   *
+   * Returns `{ totalCreated, activeCount, pausedCount, canceledCount }` as
+   * `bigint` values decoded from the contract's storage. RPC errors are
+   * surfaced as typed {@link StreamFiError} instances.
+   *
+   * @param signal - Abort signal; rejects with an `AbortError` if already
+   *   aborted.
+   */
+  async getFactoryMetrics(signal?: AbortSignal): Promise<FactoryMetrics> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const caller = await this._resolveCallerAddress();
+
+    const readU64 = async (method: string): Promise<bigint> => {
+      const tx = await buildContractCallTx(
+        this.rpcUrl, this.passphrase, caller,
+        this.factoryId, method, [],
+        undefined, undefined, this._txOptions(),
+      );
+      const val = await simulateReadOnly(this.rpcUrl, this.passphrase, tx);
+      return scValToU64(val);
+    };
+
+    const [totalCreated, activeCount, pausedCount, canceledCount] = await Promise.all([
+      readU64('total_created'),
+      readU64('active_count'),
+      readU64('paused_count'),
+      readU64('canceled_count'),
+    ]);
+
+    return { totalCreated, activeCount, pausedCount, canceledCount };
+  }
+
+  /**
+   * Fetch the active protocol fee configuration from the DripFactory contract
+   * (#1349).
+   *
+   * Validates that the returned basis points fall within `[0, 10_000]`.
+   * The result is cached for `factoryConfigCacheTtlMs` (default 5 minutes);
+   * pass `ttlOverrideMs` to use a different TTL for this call. Concurrent
+   * cache misses share a single simulation pair.
+   *
+   * @param signal - Abort signal; rejects with an `AbortError` if already
+   *   aborted.
+   * @param ttlOverrideMs - Optional TTL override for this lookup's cache
+   *   entry. Defaults to `factoryConfigCacheTtlMs`.
+   */
+  async getProtocolFeeConfig(signal?: AbortSignal, ttlOverrideMs?: number): Promise<ProtocolFeeConfig> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    const ttl = ttlOverrideMs ?? this.factoryConfigCacheTtlMs;
+
+    const cached = this.factoryConfigCache;
+    if (cached && Date.now() < cached.expiresAt) {
+      const { feeBps, feeRecipient } = cached.value;
+      return { feeBps, recipient: feeRecipient ?? null };
+    }
+
+    const value = await coalesceAsync(this.inFlightFactoryConfig, 'config', async () => {
+      this._cacheMisses++;
+      const caller = await this._resolveCallerAddress();
+
+      const feeBpsTx = await buildContractCallTx(
+        this.rpcUrl, this.passphrase, caller,
+        this.factoryId, 'protocol_fee_bps', [],
+      );
+      const feeBpsVal = await simulateReadOnly(this.rpcUrl, this.passphrase, feeBpsTx);
+      const feeBps = scValToU32(feeBpsVal);
+
+      if (feeBps < 0 || feeBps > 10_000) {
+        throw new Error(`getProtocolFeeConfig: feeBps ${feeBps} is outside the valid range [0, 10_000].`);
+      }
+
+      const feeRecipientTx = await buildContractCallTx(
+        this.rpcUrl, this.passphrase, caller,
+        this.factoryId, 'fee_recipient', [],
+      );
+      const feeRecipientVal = await simulateReadOnly(this.rpcUrl, this.passphrase, feeRecipientTx);
+      const feeRecipient = feeRecipientVal.switch().name === 'scvVoid'
+        ? undefined
+        : Address.fromScVal(feeRecipientVal).toString();
+
+      const parsed: FactoryConfig = feeRecipient !== undefined ? { feeBps, feeRecipient } : { feeBps };
+      this.factoryConfigCache = { value: parsed, expiresAt: Date.now() + ttl };
+      return parsed;
+    });
+
+    this.inFlightFactoryConfig.delete('config');
+
+    return { feeBps: value.feeBps, recipient: value.feeRecipient ?? null };
   }
 
   /**
