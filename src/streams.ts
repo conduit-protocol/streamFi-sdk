@@ -478,14 +478,19 @@ export function getStreamProgress(
   const isOpenEnded = stream.endTime === 0;
   const ratio = stream.cancelled
     ? 0
-    : Math.min(1, Math.max(0, calculateVestedPercentage(stream, currentTimestamp)));
+    : Math.min(
+        1,
+        Math.max(0, calculateVestedPercentage(stream, currentTimestamp)),
+      );
   const progress = Math.round(ratio * 10000) / 100;
   const endClamped =
     !isOpenEnded && currentTimestamp > stream.endTime
       ? stream.endTime
       : currentTimestamp;
   const effectiveNow =
-    stream.paused && stream.pausedAt < endClamped ? stream.pausedAt : endClamped;
+    stream.paused && stream.pausedAt < endClamped
+      ? stream.pausedAt
+      : endClamped;
   const elapsedSeconds = Math.max(0, effectiveNow - stream.startTime);
   const remainingSeconds = isOpenEnded
     ? 0
@@ -497,14 +502,18 @@ export function getStreamProgress(
     progressRatio: ratio,
     elapsedSeconds,
     remainingSeconds,
-    durationSeconds: isOpenEnded ? null : Math.max(0, stream.endTime - stream.startTime),
+    durationSeconds: isOpenEnded
+      ? null
+      : Math.max(0, stream.endTime - stream.startTime),
     isOpenEnded,
     status: streamStatus(stream, currentTimestamp),
     streamed: streamedTotalLocal(stream, currentTimestamp),
     withdrawable: withdrawableLocal(stream, currentTimestamp),
     currentTimestamp,
     formattedProgress: `${formattedPercent}%`,
-    formattedRemaining: isOpenEnded ? "Open-ended" : formatDuration(remainingSeconds),
+    formattedRemaining: isOpenEnded
+      ? "Open-ended"
+      : formatDuration(remainingSeconds),
   };
 }
 
@@ -517,19 +526,19 @@ export function getStreamStatus(
 
 /**
  * Calculate the remaining vesting time in seconds for an active stream.
- * 
+ *
  * This helper standardizes countdown logic across web, mobile, and CLI client
  * applications by providing the exact remaining duration until 100% of tokens
  * are vested.
- * 
+ *
  * For bounded streams (with a defined endTime), returns the number of seconds
  * remaining until the stream completes. For open-ended streams (endTime === 0),
  * returns 0 since there is no defined end.
- * 
+ *
  * @param stream - The stream snapshot (StreamInfo)
  * @param currentLedgerTimestamp - Unix timestamp (seconds) for the current time
  * @returns Number of seconds remaining until the stream is fully vested (0 for open-ended streams)
- * 
+ *
  * @example
  * ```ts
  * const stream = await conduit.streams.get(streamId);
@@ -649,7 +658,8 @@ export function simulateWithdraw(
   stream: StreamInfo,
   options: SimulateWithdrawOptions = {},
 ): SimulatedWithdraw {
-  const currentTimestamp = options.currentTimestamp ?? Math.floor(Date.now() / 1000);
+  const currentTimestamp =
+    options.currentTimestamp ?? Math.floor(Date.now() / 1000);
   const withdrawable = calculateWithdrawableAmount(stream, currentTimestamp);
   const requested = options.amount ?? withdrawable;
   const exceedsAvailable = requested > withdrawable;
@@ -758,7 +768,9 @@ export class StreamsModule {
   private _txOptions(): { horizonUrl: string; customFetch?: typeof fetch } {
     return {
       horizonUrl: this.horizonUrl,
-      ...(this.config.customFetch ? { customFetch: this.config.customFetch } : {}),
+      ...(this.config.customFetch
+        ? { customFetch: this.config.customFetch }
+        : {}),
     };
   }
 
@@ -1043,16 +1055,16 @@ export class StreamsModule {
 
   /**
    * Fetch only the stream status enum without loading full metadata or checkpoint history.
-   * 
+   *
    * High-throughput dashboards displaying thousands of streams often only need to know
    * if each stream is Active, Paused, or Completed. Fetching the full stream configuration
    * consumes unnecessary network bandwidth. This lightweight helper reads only the status
    * from the contract to minimize RPC usage.
-   * 
+   *
    * @param streamId - The stream ID (bigint or string)
    * @param signal - Optional AbortSignal to cancel the request
    * @returns Promise resolving to the stream's current status enum
-   * 
+   *
    * @example
    * ```ts
    * // Efficiently check status for many streams
@@ -1064,7 +1076,7 @@ export class StreamsModule {
    */
   async getStreamStatus(
     streamId: bigint | string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
   ): Promise<import("./types/index.js").StreamStatus> {
     // For now, we fetch the full info and derive the status.
     // A future optimization could add a contract method that returns only status.
@@ -1158,8 +1170,8 @@ export class StreamsModule {
     const chunkDelayMs = Math.max(0, options.chunkDelayMs ?? 0);
     const unique = [...new Set(streamIds.map((id) => BigInt(id)))];
 
-    const results: GetStreamInfosResult['results'] = [];
-    const failures: GetStreamInfosResult['failures'] = [];
+    const results: GetStreamInfosResult["results"] = [];
+    const failures: GetStreamInfosResult["failures"] = [];
 
     for (let i = 0; i < unique.length; i += chunkSize) {
       if (i > 0 && chunkDelayMs > 0) {
@@ -1167,10 +1179,87 @@ export class StreamsModule {
       }
       const chunk = await this.getStreamInfos(
         unique.slice(i, i + chunkSize),
-        options.maxConcurrency === undefined ? {} : { maxConcurrency: options.maxConcurrency },
+        options.maxConcurrency === undefined
+          ? {}
+          : { maxConcurrency: options.maxConcurrency },
       );
       results.push(...chunk.results);
       failures.push(...chunk.failures);
+    }
+
+    return { results, failures };
+  }
+
+  /**
+   * Fetch stream state for many IDs with configurable chunk concurrency.
+   *
+   * This is a more flexible alternative to {@link getStreamsBatch} for
+   * advanced use cases where you need fine-grained control over both how
+   * streams are grouped (chunkSize) and how many concurrent requests happen
+   * within each chunk (chunkConcurrency).
+   *
+   * Like {@link getStreamsBatch}, duplicate IDs are collapsed and results
+   * preserve first-seen input order. A single missing or broken stream is
+   * reported in `failures` rather than rejecting the whole batch.
+   *
+   * @param streamIds - Stream IDs to read; strings and bigints may be mixed.
+   * @param options - Chunking and per-chunk concurrency controls.
+   *   - `chunkSize`: Number of stream IDs per chunk (default: 20).
+   *   - `chunkConcurrency`: Number of concurrent fetches within each chunk (default: 8).
+   *   - `chunkDelayMs`: Pause in milliseconds between chunks (default: 0).
+   * @returns Parsed `StreamInfo` for the ids that resolved, plus per-id
+   *   failures for the rest.
+   *
+   * @example
+   * ```typescript
+   * // Fetch 100 streams, 25 at a time, with 4 concurrent requests per chunk
+   * const { results, failures } = await client.streams.getStreamsByIds(
+   *   ids,
+   *   { chunkSize: 25, chunkConcurrency: 4, chunkDelayMs: 100 }
+   * );
+   * ```
+   */
+  async getStreamsByIds(
+    streamIds: (bigint | string)[],
+    options: BatchGetStreamsOptions & { chunkConcurrency?: number } = {},
+  ): Promise<GetStreamInfosResult> {
+    const chunkSize = Math.max(1, Math.floor(options.chunkSize ?? 20) || 20);
+    const chunkConcurrency = Math.max(
+      1,
+      options.chunkConcurrency ?? DEFAULT_LIST_CONCURRENCY,
+    );
+    const chunkDelayMs = Math.max(0, options.chunkDelayMs ?? 0);
+    const unique = [...new Set(streamIds.map((id) => BigInt(id)))];
+
+    const results: GetStreamInfosResult["results"] = [];
+    const failures: GetStreamInfosResult["failures"] = [];
+
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      if (i > 0 && chunkDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, chunkDelayMs));
+      }
+
+      const chunk = unique.slice(i, i + chunkSize);
+      const outcomes = await mapWithConcurrency(
+        chunk,
+        chunkConcurrency,
+        async (id) => {
+          try {
+            const info = await this.get(id);
+            return { ok: true as const, id, info };
+          } catch (err) {
+            const error = err instanceof Error ? err.message : String(err);
+            return { ok: false as const, id, error };
+          }
+        },
+      );
+
+      results.push(...outcomes.filter((o) => o.ok).map((o) => o.info));
+      failures.push(
+        ...outcomes
+          .filter((o) => !o.ok)
+          .map((o) => ({ id: o.id, error: o.error })),
+      );
     }
 
     return { results, failures };
@@ -1432,15 +1521,15 @@ export class StreamsModule {
 
   /**
    * Dry-run simulation of a stream withdrawal transaction.
-   * 
+   *
    * Estimates the exact claimable amount and transaction fee before submitting
    * a live withdrawal. Prevents failed on-chain submissions due to zero balance
    * or insufficient fee buffer.
-   * 
+   *
    * @param streamId - The stream to simulate withdrawal from
    * @param recipient - The recipient address (must match stream recipient)
    * @returns Object containing claimableAmount and feeEstimate in stroops
-   * 
+   *
    * @example
    * ```ts
    * const { claimableAmount, feeEstimate } = await client.streams.simulateWithdraw('123', 'G...');
@@ -1588,7 +1677,7 @@ export class StreamsModule {
           const depositStroops = toStroops(depositAmount, decimals);
           const rateStroops = ratePerSecond
             ? BigInt(ratePerSecond)
-          : calculateRate(depositAmount, durationSeconds as number, decimals);
+            : calculateRate(depositAmount, durationSeconds as number, decimals);
           const start = startTime ?? Math.floor(Date.now() / 1000);
           const end = durationSeconds ? start + durationSeconds : 0;
 
@@ -1718,22 +1807,22 @@ export class StreamsModule {
 
   /**
    * Cancel multiple active streams in batch.
-   * 
+   *
    * Managing multiple employee or grant streams requires canceling multiple streams
    * sequentially, which is tedious and slow. This batch helper allows senders to
    * prepare and sign cancellations in a structured flow.
-   * 
+   *
    * @param streamIds - Array of stream IDs to cancel
    * @param options - Optional batch processing options (concurrency control)
    * @returns Promise resolving to results for each stream (success or error)
-   * 
+   *
    * @example
    * ```ts
    * const result = await client.streams.cancelStreamsBatch(
    *   ['123', '456', '789'],
    *   { maxConcurrency: 3 }
    * );
-   * 
+   *
    * result.forEach((res, i) => {
    *   if (res.success) {
    *     console.log(`Stream ${streamIds[i]} cancelled: ${res.txHash}`);
@@ -1745,29 +1834,43 @@ export class StreamsModule {
    */
   async cancelStreamsBatch(
     streamIds: (bigint | string)[],
-    options: { maxConcurrency?: number; signal?: AbortSignal } = {}
-  ): Promise<Array<{ streamId: bigint; success: boolean; txHash?: string; error?: string }>> {
+    options: { maxConcurrency?: number; signal?: AbortSignal } = {},
+  ): Promise<
+    Array<{
+      streamId: bigint;
+      success: boolean;
+      txHash?: string;
+      error?: string;
+    }>
+  > {
     this._ensureCanMutate();
-    
+
     const { signal } = options;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    
-    const concurrency = Math.max(1, options.maxConcurrency ?? DEFAULT_LIST_CONCURRENCY);
-    const ids = streamIds.map(id => BigInt(id));
-    
+
+    const concurrency = Math.max(
+      1,
+      options.maxConcurrency ?? DEFAULT_LIST_CONCURRENCY,
+    );
+    const ids = streamIds.map((id) => BigInt(id));
+
     const { mapWithConcurrency } = await import("./batch-tx.js");
-    
-    const results = await mapWithConcurrency(ids, concurrency, async (streamId) => {
-      try {
-        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const txHash = await this.cancel(streamId, signal);
-        return { streamId, success: true as const, txHash };
-      } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
-        return { streamId, success: false as const, error };
-      }
-    });
-    
+
+    const results = await mapWithConcurrency(
+      ids,
+      concurrency,
+      async (streamId) => {
+        try {
+          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          const txHash = await this.cancel(streamId, signal);
+          return { streamId, success: true as const, txHash };
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          return { streamId, success: false as const, error };
+        }
+      },
+    );
+
     return results;
   }
 
@@ -1912,7 +2015,11 @@ export class StreamsModule {
 
     const assembled = SorobanRpc.assembleTransaction(tx, sim).build();
     const signed = await this._signTx(assembled);
-    const { hash, returnValue } = await this._sendAndPoll(server, signed, signal);
+    const { hash, returnValue } = await this._sendAndPoll(
+      server,
+      signed,
+      signal,
+    );
 
     if (!returnValue) {
       throw new Error(`Transaction ${hash} succeeded but returned no value`);
@@ -2132,7 +2239,8 @@ export class StreamsModule {
       resourceFee,
       baseFee: BigInt(BASE_FEE),
       instructions: cpuInstructions,
-      recommendedBufferBps: this.feeEstimator.getFeeBreakdown(resourceFee).recommendedBufferBps,
+      recommendedBufferBps:
+        this.feeEstimator.getFeeBreakdown(resourceFee).recommendedBufferBps,
     };
     this.feeEstimateCache.set(cacheKey, { estimate, fetchedAt: Date.now() });
     return estimate;
@@ -2290,28 +2398,44 @@ export class StreamsModule {
    */
   async onStreamEvent(
     streamId: bigint | string,
-    type: 'Cancelled',
+    type: "Cancelled",
     callback: (event: CancelEvent) => void,
   ): Promise<Subscription>;
   async onStreamEvent(
     streamId: bigint | string,
-    type: 'CliffReached',
+    type: "CliffReached",
     callback: (event: CliffReachedEvent) => void,
     options: CliffReachedListenerOptions,
   ): Promise<Subscription>;
   async onStreamEvent(
     streamId: bigint | string,
-    type: 'CliffReached' | 'Cancelled',
-    callback: ((event: CancelEvent) => void) | ((event: CliffReachedEvent) => void),
+    type: "CliffReached" | "Cancelled",
+    callback:
+      | ((event: CancelEvent) => void)
+      | ((event: CliffReachedEvent) => void),
     options?: CliffReachedListenerOptions,
   ): Promise<Subscription> {
     const addr = await this._resolveAddr(BigInt(streamId));
     const { onStreamEvent: listenForStreamEvent } = await import("./events.js");
-    if (type === 'Cancelled') {
-      return listenForStreamEvent(this.rpcUrl, addr, 'Cancelled', callback as (event: CancelEvent) => void);
+    if (type === "Cancelled") {
+      return listenForStreamEvent(
+        this.rpcUrl,
+        addr,
+        "Cancelled",
+        callback as (event: CancelEvent) => void,
+      );
     }
-    if (!options) throw new Error("onStreamEvent('CliffReached', ...) requires options.cliffTime");
-    return listenForStreamEvent(this.rpcUrl, addr, 'CliffReached', callback as (event: CliffReachedEvent) => void, options);
+    if (!options)
+      throw new Error(
+        "onStreamEvent('CliffReached', ...) requires options.cliffTime",
+      );
+    return listenForStreamEvent(
+      this.rpcUrl,
+      addr,
+      "CliffReached",
+      callback as (event: CliffReachedEvent) => void,
+      options,
+    );
   }
 
   /**

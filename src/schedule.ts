@@ -29,7 +29,9 @@ function assertTimestamp(name: string, value: number): void {
  * Throws {@link InvalidScheduleError} if `schedule` is malformed; returns the
  * schedule unchanged otherwise so it can be used inline.
  */
-export function validateStreamSchedule<T extends StreamScheduleConfig>(schedule: T): T {
+export function validateStreamSchedule<T extends StreamScheduleConfig>(
+  schedule: T,
+): T {
   assertTimestamp("startTime", schedule.startTime);
 
   switch (schedule.kind) {
@@ -44,7 +46,9 @@ export function validateStreamSchedule<T extends StreamScheduleConfig>(schedule:
       assertTimestamp("cliffTime", schedule.cliffTime);
       assertTimestamp("endTime", schedule.endTime);
       if (schedule.cliffTime < schedule.startTime) {
-        throw new InvalidScheduleError("cliffTime must not be before startTime");
+        throw new InvalidScheduleError(
+          "cliffTime must not be before startTime",
+        );
       }
       if (schedule.endTime <= schedule.cliffTime) {
         throw new InvalidScheduleError("endTime must be after cliffTime");
@@ -52,20 +56,33 @@ export function validateStreamSchedule<T extends StreamScheduleConfig>(schedule:
       return schedule;
 
     case "stepped":
-      if (!Number.isSafeInteger(schedule.stepDurationSeconds) || schedule.stepDurationSeconds <= 0) {
-        throw new InvalidScheduleError("stepDurationSeconds must be a positive integer");
+      if (
+        !Number.isSafeInteger(schedule.stepDurationSeconds) ||
+        schedule.stepDurationSeconds <= 0
+      ) {
+        throw new InvalidScheduleError(
+          "stepDurationSeconds must be a positive integer",
+        );
       }
       if (!Number.isSafeInteger(schedule.steps) || schedule.steps <= 0) {
         throw new InvalidScheduleError("steps must be a positive integer");
       }
-      if (!Number.isSafeInteger(schedule.startTime + schedule.stepDurationSeconds * schedule.steps)) {
-        throw new InvalidScheduleError("stepped schedule end overflows a safe integer");
+      if (
+        !Number.isSafeInteger(
+          schedule.startTime + schedule.stepDurationSeconds * schedule.steps,
+        )
+      ) {
+        throw new InvalidScheduleError(
+          "stepped schedule end overflows a safe integer",
+        );
       }
       return schedule;
 
     default: {
       const unknownKind = (schedule as { kind?: unknown }).kind;
-      throw new InvalidScheduleError(`unknown schedule kind: ${String(unknownKind)}`);
+      throw new InvalidScheduleError(
+        `unknown schedule kind: ${String(unknownKind)}`,
+      );
     }
   }
 }
@@ -79,7 +96,9 @@ export function scheduleEndTime(schedule: StreamScheduleConfig): number {
     case "stepped":
       return schedule.startTime + schedule.stepDurationSeconds * schedule.steps;
     default:
-      throw new InvalidScheduleError(`unknown schedule kind: ${(schedule as any).kind}`);
+      throw new InvalidScheduleError(
+        `unknown schedule kind: ${(schedule as any).kind}`,
+      );
   }
 }
 
@@ -124,7 +143,10 @@ export function generateVestingPreview(
       for (let i = 0; i < numPoints; i++) {
         const t = startTime + (duration * i) / (numPoints - 1);
         const fraction = (t - startTime) / duration;
-        result.push({ time: Math.round(t), vestedFraction: Math.min(1, Math.max(0, fraction)) });
+        result.push({
+          time: Math.round(t),
+          vestedFraction: Math.min(1, Math.max(0, fraction)),
+        });
       }
       break;
 
@@ -136,7 +158,9 @@ export function generateVestingPreview(
       const afterCliff = numPoints - beforeCliff - 1;
 
       for (let i = 0; i < beforeCliff; i++) {
-        const t = startTime + ((cliffTime - startTime) * i) / Math.max(1, beforeCliff - 1);
+        const t =
+          startTime +
+          ((cliffTime - startTime) * i) / Math.max(1, beforeCliff - 1);
         result.push({ time: Math.round(t), vestedFraction: 0 });
       }
 
@@ -145,7 +169,10 @@ export function generateVestingPreview(
       for (let i = 0; i < afterCliff; i++) {
         const t = cliffTime + (cliffDuration * (i + 1)) / afterCliff;
         const fraction = (t - cliffTime) / cliffDuration;
-        result.push({ time: Math.round(t), vestedFraction: Math.min(1, Math.max(0, fraction)) });
+        result.push({
+          time: Math.round(t),
+          vestedFraction: Math.min(1, Math.max(0, fraction)),
+        });
       }
       break;
 
@@ -163,15 +190,22 @@ export function generateVestingPreview(
         for (let j = 0; j < pointsPerStep; j++) {
           const t = stepStart + (stepDuration * j) / pointsPerStep;
           const withinStepFraction = (t - stepStart) / stepDuration;
-          const vested = vestedAtStepStart + withinStepFraction * (vestedAtStepEnd - vestedAtStepStart);
-          result.push({ time: Math.round(t), vestedFraction: Math.min(1, Math.max(0, vested)) });
+          const vested =
+            vestedAtStepStart +
+            withinStepFraction * (vestedAtStepEnd - vestedAtStepStart);
+          result.push({
+            time: Math.round(t),
+            vestedFraction: Math.min(1, Math.max(0, vested)),
+          });
         }
       }
       result.push({ time: endTime, vestedFraction: 1 });
       break;
 
     default:
-      throw new InvalidScheduleError(`unknown schedule kind: ${(schedule as any).kind}`);
+      throw new InvalidScheduleError(
+        `unknown schedule kind: ${(schedule as any).kind}`,
+      );
   }
 
   // Ensure start and end points are always included
@@ -183,6 +217,4 @@ export function generateVestingPreview(
   }
 
   return result;
-}
-  }
 }
