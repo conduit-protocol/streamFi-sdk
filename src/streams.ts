@@ -2716,6 +2716,178 @@ export class StreamsModule {
         throw new Error(`Transaction timed out: ${hash}`);
     }
   }
+
+  // ── Issue #1342: withdrawFromStream ──────────────────────────────────────
+
+  /**
+   * High-level helper: withdraw tokens from a stream as the recipient.
+   *
+   * Simulates the Soroban call first to validate the withdrawable balance,
+   * then submits. If `amount` is omitted the full withdrawable balance is
+   * used. Throws a structured {@link ConduitError} when the withdrawable
+   * balance is zero (StreamErrorCode.NothingToWithdraw).
+   *
+   * @param streamId - The stream ID (bigint or numeric string).
+   * @param amount   - Stroops to withdraw; defaults to full available balance.
+   * @param signal   - Optional AbortSignal.
+   * @returns Transaction hash on success.
+   */
+  async withdrawFromStream(
+    streamId: bigint | string,
+    amount?: bigint,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    this._ensureCanMutate();
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+    const id = BigInt(streamId);
+    const available = await this.withdrawable(id, signal);
+
+    if (available === 0n) {
+      throw new ConduitError(
+        "stream",
+        6 /* StreamErrorCode.NothingToWithdraw */,
+        "Nothing to withdraw — withdrawable balance is zero.",
+      );
+    }
+
+    if (amount !== undefined && amount <= 0n) {
+      throw new Error("Invalid amount: must be greater than zero");
+    }
+
+    if (amount !== undefined && amount > available) {
+      throw new AmountExceedsWithdrawableError(available, amount);
+    }
+
+    const qty = amount ?? available;
+    return this._invoke(await this._resolveAddr(id), "withdraw", [
+      nativeToScVal(qty, { type: "i128" }),
+    ]);
+  }
+
+  // ── Issue #1345: topUpStream with allowance check ─────────────────────────
+
+  /**
+   * Deposit additional tokens into a stream (sender only).
+   *
+   * Validates that `amount` is a positive `bigint` before any network call.
+   * When `autoApprove` is `true` and the caller's token allowance for the
+   * stream contract is insufficient, automatically submits an `approve`
+   * transaction before the top-up (SEP-41 flow).
+   *
+   * @param streamId    - The stream ID (bigint or numeric string).
+   * @param amount      - Stroops to deposit; must be `> 0n`.
+   * @param options     - `{ autoApprove?: boolean; signal?: AbortSignal }`.
+   * @returns Transaction hash of the top-up on success.
+   */
+  async topUpStreamWithAllowance(
+    streamId: bigint | string,
+    amount: bigint,
+    options: { autoApprove?: boolean; signal?: AbortSignal } = {},
+  ): Promise<string> {
+    this._ensureCanMutate();
+    const { autoApprove = false, signal } = options;
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+    if (amount <= 0n) {
+      throw new Error("Invalid amount: must be greater than zero");
+    }
+
+    if (autoApprove) {
+      const id = BigInt(streamId);
+      const streamAddr = await this._resolveAddr(id);
+      const streamInfo = await this.get(id, signal);
+      const tokenAddr = streamInfo.token;
+      const callerAddr = await this._getSenderAddress();
+
+      // Build a temporary TokenModule to check and set allowance
+      const { TokenModule } = await import("./token.js");
+      const tokenModule = new TokenModule(this.config);
+      const currentAllowance = await tokenModule.allowance(
+        tokenAddr,
+        callerAddr,
+        streamAddr,
+      );
+
+      if (currentAllowance < amount) {
+        const expirationLedger = 0xffffffff;
+        await tokenModule.approve(
+          tokenAddr,
+          callerAddr,
+          streamAddr,
+          amount,
+          expirationLedger,
+        );
+      }
+    }
+
+    return this.topUp(streamId, amount, signal);
+  }
+
+  // ── Issue #1346: proposeStreamRecipient / acceptStreamRecipient ───────────
+
+  /**
+   * Propose a new recipient for a stream (two-step acceptance flow).
+   *
+   * Validates that `newRecipient` is a valid Stellar G.../C... address before
+   * any network call. The proposed address must call {@link acceptStreamRecipient}
+   * to complete the transfer.
+   *
+   * @param streamId     - The stream ID (bigint or numeric string).
+   * @param newRecipient - Valid Stellar G... or C... address.
+   * @returns `{ txHash, pendingRecipient }` — the submission hash and the
+   *   address that must accept.
+   */
+  async proposeStreamRecipient(
+    streamId: bigint | string,
+    newRecipient: string,
+  ): Promise<{ txHash: string; pendingRecipient: string }> {
+    this._ensureCanMutate();
+
+    if (!isValidAddress(newRecipient)) {
+      throw new Error(
+        `Invalid recipient address: "${newRecipient}" is not a valid Stellar G... or C... address`,
+      );
+    }
+
+    const txHash = await this._invoke(
+      await this._resolveAddr(BigInt(streamId)),
+      "transfer_recipient",
+      [new Address(newRecipient).toScVal()],
+    );
+
+    return { txHash, pendingRecipient: newRecipient };
+  }
+
+  /**
+   * Accept a pending recipient transfer (two-step acceptance flow).
+   *
+   * Called by the address proposed via {@link proposeStreamRecipient} to
+   * complete the recipient change. Validates the caller address format before
+   * any network call.
+   *
+   * @param streamId - The stream ID (bigint or numeric string).
+   * @param caller   - The accepting address (must match pending recipient).
+   * @returns Transaction hash on success.
+   */
+  async acceptStreamRecipient(
+    streamId: bigint | string,
+    caller: string,
+  ): Promise<string> {
+    this._ensureCanMutate();
+
+    if (!isValidAddress(caller)) {
+      throw new Error(
+        `Invalid caller address: "${caller}" is not a valid Stellar G... or C... address`,
+      );
+    }
+
+    return this._invoke(
+      await this._resolveAddr(BigInt(streamId)),
+      "accept_recipient",
+      [new Address(caller).toScVal()],
+    );
+  }
 }
 
 /**
