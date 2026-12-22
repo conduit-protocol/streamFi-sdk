@@ -38,12 +38,60 @@ import {
   nativeToScVal,
   xdr,
   BASE_FEE,
-} from '@stellar/stellar-sdk';
-import { NETWORK_PASSPHRASE, createRpcServer } from './soroban.js';
-import { RateLimitError } from './errors.js';
-import type { Network } from './types/index.js';
+} from "@stellar/stellar-sdk";
+import { createHash } from "crypto";
+import { NETWORK_PASSPHRASE, createRpcServer } from "./soroban.js";
+import { RateLimitError } from "./errors.js";
+import type { Network } from "./types/index.js";
 
 export const DEFAULT_BATCH_TIMEOUT_SECONDS = 30;
+
+// ── Idempotency hash ──────────────────────────────────────────────────────────
+
+/**
+ * Compute a deterministic SHA-256 idempotency hash for a batch chunk.
+ *
+ * The hash is derived from (sender, chunkIndex, items) to ensure that:
+ * - Retrying the same chunk produces an identical hash
+ * - Different chunks (even with overlapping items) produce different hashes
+ * - The hash is deterministic across network retries and timeouts
+ *
+ * This enables safe, idempotent retries of failed chunks without duplicating
+ * stream creation on-chain.
+ *
+ * @param sender - The source account (G-address) that will sign the transactions.
+ * @param chunkIndex - Zero-based index of this chunk within the batch.
+ * @param items - The operations in this chunk.
+ * @returns A hex-encoded SHA-256 hash string.
+ */
+export function computeBatchIdempotencyHash(
+  sender: string,
+  chunkIndex: number,
+  items: BuildableOperation[],
+): string {
+  const hash = createHash("sha256");
+
+  // Include sender, chunkIndex, and a deterministic representation of items.
+  hash.update(sender);
+  hash.update(":");
+  hash.update(String(chunkIndex));
+  hash.update(":");
+
+  // Serialize each operation to ensure reproducibility.
+  for (const item of items) {
+    hash.update(
+      JSON.stringify({
+        method: item.method,
+        params: item.params,
+        types: item.types,
+        args: item.args,
+      }),
+    );
+    hash.update("|");
+  }
+
+  return hash.digest("hex");
+}
 
 // ── Deduplicated footprint builder ────────────────────────────────────────────
 
@@ -70,33 +118,47 @@ function isLedgerKey(value: unknown): value is xdr.LedgerKey {
 }
 
 function uniqueKeyId(key: xdr.LedgerKey): string {
-  return key.toXDR('base64');
+  return key.toXDR("base64");
 }
 
-function normalizeFootprintSource(source: FootprintSource): KeySets | undefined {
+function normalizeFootprintSource(
+  source: FootprintSource,
+): KeySets | undefined {
   if (!source) return undefined;
-  if (typeof source !== 'object' && typeof source !== 'function') {
-    throw new BatchBuildError('footprint sources must be xdr.LedgerFootprint values, xdr.LedgerKey arrays, or simulation responses');
+  if (typeof source !== "object" && typeof source !== "function") {
+    throw new BatchBuildError(
+      "footprint sources must be xdr.LedgerFootprint values, xdr.LedgerKey arrays, or simulation responses",
+    );
   }
   if (Array.isArray(source)) {
     for (const key of source) {
       if (!isLedgerKey(key)) {
-        throw new BatchBuildError('footprint arrays must contain only xdr.LedgerKey values');
+        throw new BatchBuildError(
+          "footprint arrays must contain only xdr.LedgerKey values",
+        );
       }
     }
     return { readOnly: [], readWrite: source };
   }
   const record = source as Record<string, unknown>;
-  if (typeof record.footprint === 'object' || typeof record.footprint === 'function') {
+  if (
+    typeof record.footprint === "object" ||
+    typeof record.footprint === "function"
+  ) {
     return normalizeFootprintSource(record.footprint as FootprintSource);
   }
-  const txData = record.transactionData as { footprint?: FootprintSource } | undefined;
-  if (txData && typeof txData === 'object' && txData.footprint) {
+  const txData = record.transactionData as
+    | { footprint?: FootprintSource }
+    | undefined;
+  if (txData && typeof txData === "object" && txData.footprint) {
     return normalizeFootprintSource(txData.footprint);
   }
   // Real `xdr.LedgerFootprint` instances expose accessor methods rather than
   // plain arrays; duck-type them so a second copy of the SDK still works.
-  if (typeof record.readOnly === 'function' && typeof record.readWrite === 'function') {
+  if (
+    typeof record.readOnly === "function" &&
+    typeof record.readWrite === "function"
+  ) {
     const readOnly = (record.readOnly as () => xdr.LedgerKey[])();
     const readWrite = (record.readWrite as () => xdr.LedgerKey[])();
     return { readOnly, readWrite };
@@ -105,7 +167,9 @@ function normalizeFootprintSource(source: FootprintSource): KeySets | undefined 
   const readWrite = Array.isArray(record.readWrite) ? record.readWrite : [];
   for (const key of [...readOnly, ...readWrite]) {
     if (!isLedgerKey(key)) {
-      throw new BatchBuildError('footprint arrays must contain only xdr.LedgerKey values');
+      throw new BatchBuildError(
+        "footprint arrays must contain only xdr.LedgerKey values",
+      );
     }
   }
   return { readOnly, readWrite };
@@ -155,7 +219,9 @@ export function mergeFootprints(
 }
 
 /** Remove duplicate ledger keys from a single footprint, promoting writable keys. */
-export function deduplicateFootprint(footprint: FootprintSource): xdr.LedgerFootprint {
+export function deduplicateFootprint(
+  footprint: FootprintSource,
+): xdr.LedgerFootprint {
   return mergeFootprints(footprint);
 }
 
@@ -202,10 +268,12 @@ export function mergeSimulationFootprints(
  */
 export function chunkBatchOperations<T>(items: T[], maxChunkSize = 50): T[][] {
   if (!Array.isArray(items)) {
-    throw new BatchBuildError('chunkBatchOperations expects an array of items');
+    throw new BatchBuildError("chunkBatchOperations expects an array of items");
   }
   if (!Number.isInteger(maxChunkSize) || maxChunkSize < 1) {
-    throw new BatchBuildError(`maxChunkSize must be a positive integer, got ${String(maxChunkSize)}`);
+    throw new BatchBuildError(
+      `maxChunkSize must be a positive integer, got ${String(maxChunkSize)}`,
+    );
   }
   if (items.length === 0) return [];
   const chunks: T[][] = [];
@@ -252,6 +320,11 @@ export interface BuiltBatchTransaction {
   xdr: string;
   /** True when simulated and assembled, so the XDR is ready to submit. */
   prepared: boolean;
+  /**
+   * Deterministic SHA-256 idempotency hash derived from (sender, chunkIndex, items).
+   * Used to safely retry failed chunks without duplicating stream creation.
+   */
+  idempotencyHash?: string;
 }
 
 /** Result of the pre-flight simulation for one batch operation. */
@@ -276,13 +349,16 @@ export interface BatchSimulationSummary {
 export class BatchBuildError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = 'BatchBuildError';
+    this.name = "BatchBuildError";
   }
 }
 
 /** Resolve the passphrase from an explicit value or a named network. */
 export function resolvePassphrase(context: BatchTransactionContext): string {
-  if (context.networkPassphrase && context.networkPassphrase.trim().length > 0) {
+  if (
+    context.networkPassphrase &&
+    context.networkPassphrase.trim().length > 0
+  ) {
     return context.networkPassphrase;
   }
   if (context.network) {
@@ -291,7 +367,7 @@ export function resolvePassphrase(context: BatchTransactionContext): string {
     throw new BatchBuildError(`Unknown network "${context.network}"`);
   }
   throw new BatchBuildError(
-    'BatchTransactionContext requires either networkPassphrase or network',
+    "BatchTransactionContext requires either networkPassphrase or network",
   );
 }
 
@@ -302,32 +378,40 @@ export function resolvePassphrase(context: BatchTransactionContext): string {
 export function validateContext(context: BatchTransactionContext): string[] {
   const errors: string[] = [];
 
-  if (!context || typeof context !== 'object') {
-    return ['Batch transaction context is required to build XDR'];
+  if (!context || typeof context !== "object") {
+    return ["Batch transaction context is required to build XDR"];
   }
   if (!context.contractId || !StrKey.isValidContract(context.contractId)) {
     errors.push(
       `contractId must be a valid Soroban contract ID (C-address), got "${context.contractId}"`,
     );
   }
-  if (!context.sourceAccount || !StrKey.isValidEd25519PublicKey(context.sourceAccount)) {
+  if (
+    !context.sourceAccount ||
+    !StrKey.isValidEd25519PublicKey(context.sourceAccount)
+  ) {
     errors.push(
       `sourceAccount must be a valid Stellar public key (G-address), got "${context.sourceAccount}"`,
     );
   }
   if (!context.network && !context.networkPassphrase) {
-    errors.push('Either network or networkPassphrase must be provided');
+    errors.push("Either network or networkPassphrase must be provided");
   }
   if (context.network && !NETWORK_PASSPHRASE[context.network]) {
     errors.push(`Unknown network "${context.network}"`);
   }
   if (context.sequence === undefined && !context.rpcUrl) {
     errors.push(
-      'Either sequence (to build offline) or rpcUrl (to fetch it and prepare) must be provided',
+      "Either sequence (to build offline) or rpcUrl (to fetch it and prepare) must be provided",
     );
   }
-  if (context.sequence !== undefined && !/^\d+$/.test(String(context.sequence))) {
-    errors.push(`sequence must be a non-negative integer string, got "${context.sequence}"`);
+  if (
+    context.sequence !== undefined &&
+    !/^\d+$/.test(String(context.sequence))
+  ) {
+    errors.push(
+      `sequence must be a non-negative integer string, got "${context.sequence}"`,
+    );
   }
 
   return errors;
@@ -339,8 +423,19 @@ export function validateContext(context: BatchTransactionContext): string[] {
  * inference.
  */
 export type ScValType =
-  | 'u32' | 'i32' | 'u64' | 'i64' | 'u128' | 'i128' | 'u256' | 'i256'
-  | 'string' | 'symbol' | 'address' | 'bool' | 'bytes';
+  | "u32"
+  | "i32"
+  | "u64"
+  | "i64"
+  | "u128"
+  | "i128"
+  | "u256"
+  | "i256"
+  | "string"
+  | "symbol"
+  | "address"
+  | "bool"
+  | "bytes";
 
 /**
  * Convert a single parameter to an ScVal.
@@ -365,8 +460,8 @@ export function paramToScVal(value: unknown, type?: ScValType): xdr.ScVal {
   // a stray non-serialisable field must not take the whole batch down.
   if (
     value === undefined ||
-    typeof value === 'symbol' ||
-    typeof value === 'function'
+    typeof value === "symbol" ||
+    typeof value === "function"
   ) {
     return xdr.ScVal.scvVoid();
   }
@@ -383,7 +478,10 @@ export function paramToScVal(value: unknown, type?: ScValType): xdr.ScVal {
     return nativeToScVal(value, { type });
   }
 
-  if (typeof value === 'string' && (StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value))) {
+  if (
+    typeof value === "string" &&
+    (StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value))
+  ) {
     return new Address(value).toScVal();
   }
 
@@ -406,7 +504,7 @@ export function operationToScVals(operation: {
   args?: unknown[] | undefined;
 }): xdr.ScVal[] {
   if (Array.isArray(operation.args)) {
-    return operation.args.map(arg => paramToScVal(arg));
+    return operation.args.map((arg) => paramToScVal(arg));
   }
 
   const params = operation.params ?? {};
@@ -418,11 +516,12 @@ export function operationToScVals(operation: {
       entries
         // Soroban map keys must be sorted for the value to be canonical.
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([key, value]) =>
-          new xdr.ScMapEntry({
-            key: nativeToScVal(key, { type: 'symbol' }),
-            val: paramToScVal(value, operation.types?.[key]),
-          }),
+        .map(
+          ([key, value]) =>
+            new xdr.ScMapEntry({
+              key: nativeToScVal(key, { type: "symbol" }),
+              val: paramToScVal(value, operation.types?.[key]),
+            }),
         ),
     ),
   ];
@@ -445,11 +544,14 @@ export interface BuildableOperation {
 export function buildBatchTransactionsSync(
   operations: BuildableOperation[],
   context: BatchTransactionContext,
+  chunkIndex: number = 0,
 ): BuiltBatchTransaction[] {
   const errors = validateContext(context);
-  if (errors.length > 0) throw new BatchBuildError(errors.join('; '));
+  if (errors.length > 0) throw new BatchBuildError(errors.join("; "));
   if (context.sequence === undefined) {
-    throw new BatchBuildError('sequence is required to build batch transactions offline');
+    throw new BatchBuildError(
+      "sequence is required to build batch transactions offline",
+    );
   }
 
   const passphrase = resolvePassphrase(context);
@@ -457,21 +559,43 @@ export function buildBatchTransactionsSync(
   const fee = context.fee ?? BASE_FEE;
   const timeout = context.timeoutSeconds ?? DEFAULT_BATCH_TIMEOUT_SECONDS;
 
+  // Compute the idempotency hash for this chunk once.
+  const idempotencyHash = computeBatchIdempotencyHash(
+    context.sourceAccount,
+    chunkIndex,
+    operations,
+  );
+
   return operations.map((operation, index) => {
-    if (!operation?.method || typeof operation.method !== 'string') {
-      throw new BatchBuildError(`Operation at index ${index} is missing a method name`);
+    if (!operation?.method || typeof operation.method !== "string") {
+      throw new BatchBuildError(
+        `Operation at index ${index} is missing a method name`,
+      );
     }
 
     // One sequence number per transaction, since each is submitted separately.
-    const sequence = (BigInt(context.sequence as string) + BigInt(index)).toString();
+    const sequence = (
+      BigInt(context.sequence as string) + BigInt(index)
+    ).toString();
     const account = new Account(context.sourceAccount, sequence);
 
-    const tx = new TransactionBuilder(account, { fee, networkPassphrase: passphrase })
-      .addOperation(contract.call(operation.method, ...operationToScVals(operation)))
+    const tx = new TransactionBuilder(account, {
+      fee,
+      networkPassphrase: passphrase,
+    })
+      .addOperation(
+        contract.call(operation.method, ...operationToScVals(operation)),
+      )
       .setTimeout(timeout)
       .build();
 
-    return { index, method: operation.method, xdr: tx.toXDR(), prepared: false };
+    return {
+      index,
+      method: operation.method,
+      xdr: tx.toXDR(),
+      prepared: false,
+      idempotencyHash,
+    };
   });
 }
 
@@ -485,16 +609,18 @@ export async function preBatchSimulate(
   context: BatchTransactionContext,
 ): Promise<BatchSimulationResult[]> {
   const errors = validateContext(context);
-  if (errors.length > 0) throw new BatchBuildError(errors.join('; '));
+  if (errors.length > 0) throw new BatchBuildError(errors.join("; "));
   if (!context.rpcUrl) {
-    throw new BatchBuildError('preBatchSimulate requires rpcUrl');
+    throw new BatchBuildError("preBatchSimulate requires rpcUrl");
   }
 
   const server = createRpcServer(context.rpcUrl);
   let sequence = context.sequence;
   if (sequence === undefined) {
     try {
-      sequence = (await server.getAccount(context.sourceAccount)).sequenceNumber();
+      sequence = (
+        await server.getAccount(context.sourceAccount)
+      ).sequenceNumber();
     } catch (err) {
       throw RateLimitError.fromRpcError(err) ?? err;
     }
@@ -505,43 +631,63 @@ export async function preBatchSimulate(
   const fee = context.fee ?? BASE_FEE;
   const timeout = context.timeoutSeconds ?? DEFAULT_BATCH_TIMEOUT_SECONDS;
   const txs = operations.map((operation, index) => {
-    if (!operation?.method || typeof operation.method !== 'string') {
-      throw new BatchBuildError(`Operation at index ${index} is missing a method name`);
+    if (!operation?.method || typeof operation.method !== "string") {
+      throw new BatchBuildError(
+        `Operation at index ${index} is missing a method name`,
+      );
     }
-    const account = new Account(context.sourceAccount, (BigInt(sequence!) + BigInt(index)).toString());
+    const account = new Account(
+      context.sourceAccount,
+      (BigInt(sequence!) + BigInt(index)).toString(),
+    );
     return {
       operation,
       index,
-      tx: new TransactionBuilder(account, { fee, networkPassphrase: passphrase })
-        .addOperation(contract.call(operation.method, ...operationToScVals(operation)))
+      tx: new TransactionBuilder(account, {
+        fee,
+        networkPassphrase: passphrase,
+      })
+        .addOperation(
+          contract.call(operation.method, ...operationToScVals(operation)),
+        )
         .setTimeout(timeout)
         .build(),
     };
   });
 
-  const results = await Promise.all(txs.map(async ({ tx, index, operation }) => {
-    let simulation;
-    try {
-      simulation = await server.simulateTransaction(tx);
-    } catch (err) {
-      throw RateLimitError.fromRpcError(err) ?? err;
-    }
-    if (SorobanRpc.Api.isSimulationError(simulation)) {
+  const results = await Promise.all(
+    txs.map(async ({ tx, index, operation }) => {
+      let simulation;
+      try {
+        simulation = await server.simulateTransaction(tx);
+      } catch (err) {
+        throw RateLimitError.fromRpcError(err) ?? err;
+      }
+      if (SorobanRpc.Api.isSimulationError(simulation)) {
+        return {
+          index,
+          method: operation.method,
+          success: false,
+          error: simulation.error,
+        } satisfies BatchSimulationResult;
+      }
       return {
         index,
         method: operation.method,
-        success: false,
-        error: simulation.error,
+        success: true,
       } satisfies BatchSimulationResult;
-    }
-    return { index, method: operation.method, success: true } satisfies BatchSimulationResult;
-  }));
+    }),
+  );
   return results;
 }
 
-export async function simulateBatch(payload: BatchPayload): Promise<BatchSimulationSummary> {
+export async function simulateBatch(
+  payload: BatchPayload,
+): Promise<BatchSimulationSummary> {
   const results = await preBatchSimulate(payload.operations, payload.context);
-  const invalidIndices = results.filter((result) => !result.success).map((result) => result.index);
+  const invalidIndices = results
+    .filter((result) => !result.success)
+    .map((result) => result.index);
   return {
     success: invalidIndices.length === 0,
     results,
@@ -561,12 +707,13 @@ export async function simulateBatch(payload: BatchPayload): Promise<BatchSimulat
 export async function buildBatchTransactions(
   operations: BuildableOperation[],
   context: BatchTransactionContext,
+  chunkIndex: number = 0,
 ): Promise<BuiltBatchTransaction[]> {
   const errors = validateContext(context);
-  if (errors.length > 0) throw new BatchBuildError(errors.join('; '));
+  if (errors.length > 0) throw new BatchBuildError(errors.join("; "));
 
   if (!context.rpcUrl) {
-    return buildBatchTransactionsSync(operations, context);
+    return buildBatchTransactionsSync(operations, context, chunkIndex);
   }
 
   const server = createRpcServer(context.rpcUrl);
@@ -586,57 +733,83 @@ export async function buildBatchTransactions(
   const fee = context.fee ?? BASE_FEE;
   const timeout = context.timeoutSeconds ?? DEFAULT_BATCH_TIMEOUT_SECONDS;
 
+  // Compute the idempotency hash for this chunk once.
+  const idempotencyHash = computeBatchIdempotencyHash(
+    context.sourceAccount,
+    chunkIndex,
+    operations,
+  );
+
   // Build all transactions offline first (sequence numbers are deterministic),
   // then simulate them all in parallel. Soroban simulations are independent
   // read operations — they do not mutate state and do not depend on each
   // other's outcome — so there is no correctness reason to run them serially.
   const txs = operations.map((operation, index) => {
-    if (!operation?.method || typeof operation.method !== 'string') {
-      throw new BatchBuildError(`Operation at index ${index} is missing a method name`);
+    if (!operation?.method || typeof operation.method !== "string") {
+      throw new BatchBuildError(
+        `Operation at index ${index} is missing a method name`,
+      );
     }
     const txSequence = (BigInt(sequence) + BigInt(index)).toString();
     const account = new Account(context.sourceAccount, txSequence);
-    const tx = new TransactionBuilder(account, { fee, networkPassphrase: passphrase })
-      .addOperation(contract.call(operation.method, ...operationToScVals(operation)))
+    const tx = new TransactionBuilder(account, {
+      fee,
+      networkPassphrase: passphrase,
+    })
+      .addOperation(
+        contract.call(operation.method, ...operationToScVals(operation)),
+      )
       .setTimeout(timeout)
       .build();
     return { operation, index, tx };
   });
 
-  const simulationResults = await Promise.allSettled(txs.map(async ({ tx, index, operation }) => {
-    let simulation;
-    try {
-      simulation = await server.simulateTransaction(tx);
-    } catch (err) {
-      throw RateLimitError.fromRpcError(err) ?? err;
-    }
-    if (SorobanRpc.Api.isSimulationError(simulation)) {
-      throw new BatchBuildError(
-        `Simulation failed for operation ${index} (${operation.method}): ${simulation.error}`,
-      );
-    }
-    return { index, operation, tx, simulation };
-  }));
+  const simulationResults = await Promise.allSettled(
+    txs.map(async ({ tx, index, operation }) => {
+      let simulation;
+      try {
+        simulation = await server.simulateTransaction(tx);
+      } catch (err) {
+        throw RateLimitError.fromRpcError(err) ?? err;
+      }
+      if (SorobanRpc.Api.isSimulationError(simulation)) {
+        throw new BatchBuildError(
+          `Simulation failed for operation ${index} (${operation.method}): ${simulation.error}`,
+        );
+      }
+      return { index, operation, tx, simulation };
+    }),
+  );
 
   const rejected = simulationResults.filter(
-    (result): result is PromiseRejectedResult => result.status === 'rejected',
+    (result): result is PromiseRejectedResult => result.status === "rejected",
   );
   if (rejected.length > 0) {
-    const details = rejected.map(result => result.reason instanceof Error
-      ? result.reason.message
-      : String(result.reason));
-    throw new BatchBuildError(details.join('; '));
+    const details = rejected.map((result) =>
+      result.reason instanceof Error
+        ? result.reason.message
+        : String(result.reason),
+    );
+    throw new BatchBuildError(details.join("; "));
   }
 
-  return simulationResults.map(result => {
-    const { index, operation, tx, simulation } = (result as PromiseFulfilledResult<{
-      index: number;
-      operation: BuildableOperation;
-      tx: Transaction;
-      simulation: SorobanRpc.Api.SimulateTransactionResponse;
-    }>).value;
+  return simulationResults.map((result) => {
+    const { index, operation, tx, simulation } = (
+      result as PromiseFulfilledResult<{
+        index: number;
+        operation: BuildableOperation;
+        tx: Transaction;
+        simulation: SorobanRpc.Api.SimulateTransactionResponse;
+      }>
+    ).value;
     const assembled = SorobanRpc.assembleTransaction(tx, simulation).build();
-    return { index, method: operation.method, xdr: assembled.toXDR(), prepared: true };
+    return {
+      index,
+      method: operation.method,
+      xdr: assembled.toXDR(),
+      prepared: true,
+      idempotencyHash,
+    };
   });
 }
 
@@ -652,7 +825,7 @@ export async function buildBatchTransactions(
  *   failed (its sequence number would be invalid anyway).
  * - `'ERROR'`    — a local or RPC error prevented submission; `error` is set.
  */
-export type BatchTxStatus = 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'ERROR';
+export type BatchTxStatus = "SUCCESS" | "FAILED" | "SKIPPED" | "ERROR";
 
 /**
  * Lenient batch execution outcome: operations continue even if one fails,
@@ -752,19 +925,22 @@ export class BatchPartiallySubmittedError extends Error {
    */
   readonly builtTransactions: BuiltBatchTransaction[];
 
-  constructor(result: BatchSubmitResult, builtTransactions?: BuiltBatchTransaction[]) {
+  constructor(
+    result: BatchSubmitResult,
+    builtTransactions?: BuiltBatchTransaction[],
+  ) {
     super(
       result.firstFailureIndex !== undefined && result.firstFailureIndex !== -1
         ? `Batch submission failed at transaction ${result.firstFailureIndex}. ` +
-          `${result.outcomes.filter(o => o.status === 'SKIPPED').length} transaction(s) skipped.`
+            `${result.outcomes.filter((o) => o.status === "SKIPPED").length} transaction(s) skipped.`
         : `Batch partially submitted: ${result.failureCount ?? 0} of ${result.outcomes.length} transaction(s) failed. ` +
-          `Call getFailedOperations(originalOperations) to get the failed subset for retry.`,
+            `Call getFailedOperations(originalOperations) to get the failed subset for retry.`,
     );
-    this.name = 'BatchPartiallySubmittedError';
+    this.name = "BatchPartiallySubmittedError";
     this.firstFailureIndex = result.firstFailureIndex ?? -1;
     this.skippedIndices = result.outcomes
-      .filter(o => o.status === 'SKIPPED')
-      .map(o => o.index);
+      .filter((o) => o.status === "SKIPPED")
+      .map((o) => o.index);
     this.result = result;
     this.builtTransactions = builtTransactions ?? [];
     Object.setPrototypeOf(this, new.target.prototype);
@@ -783,22 +959,26 @@ export class BatchPartiallySubmittedError extends Error {
    *   `buildBatchTransactions`. Must be indexable by the `index` field on each
    *   {@link BuiltBatchTransaction}.
    */
-  getFailedOperations<T extends { method: string; params?: Record<string, unknown>; args?: unknown[] }>(
-    originalOperations: T[],
-  ): T[] {
+  getFailedOperations<
+    T extends {
+      method: string;
+      params?: Record<string, unknown>;
+      args?: unknown[];
+    },
+  >(originalOperations: T[]): T[] {
     const failedIndices = new Set(
       this.result.outcomes
-        .filter(o => o.status === 'FAILED' || o.status === 'ERROR')
-        .map(o => o.index),
+        .filter((o) => o.status === "FAILED" || o.status === "ERROR")
+        .map((o) => o.index),
     );
     return this.builtTransactions
-      .filter(tx => failedIndices.has(tx.index))
-      .map(tx => {
+      .filter((tx) => failedIndices.has(tx.index))
+      .map((tx) => {
         const op = originalOperations[tx.index];
         if (op === undefined) {
           throw new RangeError(
             `getFailedOperations: no operation at index ${tx.index}. ` +
-            `Make sure originalOperations is the same array passed to buildBatchTransactions.`,
+              `Make sure originalOperations is the same array passed to buildBatchTransactions.`,
           );
         }
         return op;
@@ -835,7 +1015,11 @@ export interface BatchSubmitOptions {
    * Optional progress callback invoked each time a transaction reaches a
    * terminal state (SUCCESS, FAILED, SKIPPED, or ERROR).
    */
-  onProgress?: (progress: { index: number; method: string; status: BatchTxStatus }) => void;
+  onProgress?: (progress: {
+    index: number;
+    method: string;
+    status: BatchTxStatus;
+  }) => void;
   /** When true, simulates every transaction and returns would-be outcomes without submitting. */
   dryRun?: boolean;
   /** When true, throws BatchPartiallySubmittedError if any tx fails. Default false. */
@@ -881,15 +1065,19 @@ export async function submitBatch(
   rpcUrl: string,
   options: BatchSubmitOptions = {},
 ): Promise<BatchSubmitResult> {
-  if (!rpcUrl || typeof rpcUrl !== 'string') {
-    throw new BatchBuildError('submitBatch requires a valid rpcUrl');
+  if (!rpcUrl || typeof rpcUrl !== "string") {
+    throw new BatchBuildError("submitBatch requires a valid rpcUrl");
   }
   if (!Array.isArray(transactions)) {
-    throw new BatchBuildError('submitBatch requires an array of BuiltBatchTransaction');
+    throw new BatchBuildError(
+      "submitBatch requires an array of BuiltBatchTransaction",
+    );
   }
 
-  const pollIntervalMs  = options.pollIntervalMs  ?? DEFAULT_SUBMIT_POLL_INTERVAL_MS;
-  const maxPollAttempts = options.maxPollAttempts ?? DEFAULT_SUBMIT_MAX_POLL_ATTEMPTS;
+  const pollIntervalMs =
+    options.pollIntervalMs ?? DEFAULT_SUBMIT_POLL_INTERVAL_MS;
+  const maxPollAttempts =
+    options.maxPollAttempts ?? DEFAULT_SUBMIT_MAX_POLL_ATTEMPTS;
   const server = createRpcServer(rpcUrl);
 
   const outcomes: BatchTxOutcome[] = [];
@@ -908,9 +1096,13 @@ export async function submitBatch(
     outcomes.push(outcome);
     if (options.onProgress) {
       try {
-        options.onProgress({ index: outcome.index, method: outcome.method, status: outcome.status });
+        options.onProgress({
+          index: outcome.index,
+          method: outcome.method,
+          status: outcome.status,
+        });
       } catch (handlerErr) {
-        console.warn('[submitBatch] onProgress handler error:', handlerErr);
+        console.warn("[submitBatch] onProgress handler error:", handlerErr);
       }
     }
   }
@@ -919,9 +1111,15 @@ export async function submitBatch(
     const previousOutcome = previousOutcomes.get(built.index);
     if (previousOutcome) {
       // Preserve SUCCESS and FAILED states from previous runs; SKIPPED and ERROR are retried.
-      if (previousOutcome.status === 'SUCCESS' || previousOutcome.status === 'FAILED') {
+      if (
+        previousOutcome.status === "SUCCESS" ||
+        previousOutcome.status === "FAILED"
+      ) {
         outcomes.push(previousOutcome);
-        if (previousOutcome.status === 'FAILED' && preservedFailureIndex === -1) {
+        if (
+          previousOutcome.status === "FAILED" &&
+          preservedFailureIndex === -1
+        ) {
           preservedFailureIndex = built.index;
         }
         continue;
@@ -932,34 +1130,33 @@ export async function submitBatch(
     // fail with txBAD_SEQ even if submitted.
     if (firstFailureIndex !== -1) {
       pushOutcome({
-        index:  built.index,
+        index: built.index,
         method: built.method,
-        status: 'SKIPPED',
-        error:  `Skipped because transaction ${firstFailureIndex} failed`,
+        status: "SKIPPED",
+        error: `Skipped because transaction ${firstFailureIndex} failed`,
       });
       continue;
     }
 
     if (options.signal?.aborted) {
       pushOutcome({
-        index:  built.index,
+        index: built.index,
         method: built.method,
-        status: 'SKIPPED',
-        error:  'Aborted',
+        status: "SKIPPED",
+        error: "Aborted",
       });
       firstFailureIndex = built.index;
       continue;
     }
-
 
     // Dry-run: skip signing, submission, and polling. Return a synthetic
     // SUCCESS outcome for each transaction so pre-flight UIs can show
     // what would be submitted without touching the network (#608).
     if (options.dryRun) {
       outcomes.push({
-        index:  built.index,
+        index: built.index,
         method: built.method,
-        status: 'SUCCESS',
+        status: "SUCCESS",
         txHash: `dry-run:${built.index}`,
         dryRun: true,
       });
@@ -972,7 +1169,12 @@ export async function submitBatch(
         xdrToSubmit = await options.sign(built.xdr);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        pushOutcome({ index: built.index, method: built.method, status: 'ERROR', error: `Sign failed: ${msg}` });
+        pushOutcome({
+          index: built.index,
+          method: built.method,
+          status: "ERROR",
+          error: `Sign failed: ${msg}`,
+        });
         firstFailureIndex = built.index;
         continue;
       }
@@ -981,18 +1183,30 @@ export async function submitBatch(
     // Submit.
     let sent: SorobanRpc.Api.SendTransactionResponse;
     try {
-      const tx = new Transaction(xdrToSubmit, options.networkPassphrase ?? '');
+      const tx = new Transaction(xdrToSubmit, options.networkPassphrase ?? "");
       sent = await server.sendTransaction(tx);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      pushOutcome({ index: built.index, method: built.method, status: 'ERROR', error: `Submit failed: ${msg}` });
+      pushOutcome({
+        index: built.index,
+        method: built.method,
+        status: "ERROR",
+        error: `Submit failed: ${msg}`,
+      });
       firstFailureIndex = built.index;
       continue;
     }
 
-    if (sent.status === 'ERROR') {
-      const msg = sent.errorResult ? JSON.stringify(sent.errorResult) : 'Transaction rejected by network';
-      pushOutcome({ index: built.index, method: built.method, status: 'FAILED', error: msg });
+    if (sent.status === "ERROR") {
+      const msg = sent.errorResult
+        ? JSON.stringify(sent.errorResult)
+        : "Transaction rejected by network";
+      pushOutcome({
+        index: built.index,
+        method: built.method,
+        status: "FAILED",
+        error: msg,
+      });
       firstFailureIndex = built.index;
       continue;
     }
@@ -1002,10 +1216,15 @@ export async function submitBatch(
     let confirmed = false;
 
     for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
-      await new Promise<void>(resolve => setTimeout(resolve, pollIntervalMs));
+      await new Promise<void>((resolve) => setTimeout(resolve, pollIntervalMs));
 
       if (options.signal?.aborted) {
-        pushOutcome({ index: built.index, method: built.method, status: 'ERROR', error: 'Aborted during polling' });
+        pushOutcome({
+          index: built.index,
+          method: built.method,
+          status: "ERROR",
+          error: "Aborted during polling",
+        });
         firstFailureIndex = built.index;
         confirmed = true; // Break the poll loop; outer loop will SKIP the rest.
         break;
@@ -1016,20 +1235,35 @@ export async function submitBatch(
         status = await server.getTransaction(hash);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        pushOutcome({ index: built.index, method: built.method, status: 'ERROR', error: `Poll failed: ${msg}` });
+        pushOutcome({
+          index: built.index,
+          method: built.method,
+          status: "ERROR",
+          error: `Poll failed: ${msg}`,
+        });
         firstFailureIndex = built.index;
         confirmed = true;
         break;
       }
 
       if (status.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
-        pushOutcome({ index: built.index, method: built.method, status: 'SUCCESS', txHash: hash });
+        pushOutcome({
+          index: built.index,
+          method: built.method,
+          status: "SUCCESS",
+          txHash: hash,
+        });
         confirmed = true;
         break;
       }
 
       if (status.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
-        pushOutcome({ index: built.index, method: built.method, status: 'FAILED', error: `Transaction failed on-chain: ${hash}` });
+        pushOutcome({
+          index: built.index,
+          method: built.method,
+          status: "FAILED",
+          error: `Transaction failed on-chain: ${hash}`,
+        });
         firstFailureIndex = built.index;
         confirmed = true;
         break;
@@ -1039,28 +1273,37 @@ export async function submitBatch(
 
     if (!confirmed) {
       // Exhausted poll attempts without a terminal status.
-      pushOutcome({ index: built.index, method: built.method, status: 'ERROR', error: `Transaction timed out after ${maxPollAttempts} poll attempts: ${hash}` });
+      pushOutcome({
+        index: built.index,
+        method: built.method,
+        status: "ERROR",
+        error: `Transaction timed out after ${maxPollAttempts} poll attempts: ${hash}`,
+      });
       firstFailureIndex = built.index;
     }
   }
 
   const effectiveFirstFailureIndex =
-    preservedFailureIndex !== -1 && (firstFailureIndex === -1 || preservedFailureIndex < firstFailureIndex)
+    preservedFailureIndex !== -1 &&
+    (firstFailureIndex === -1 || preservedFailureIndex < firstFailureIndex)
       ? preservedFailureIndex
       : firstFailureIndex;
 
-  const successCount = outcomes.filter(o => o.status === 'SUCCESS').length;
+  const successCount = outcomes.filter((o) => o.status === "SUCCESS").length;
   const failureCount = outcomes.length - successCount;
 
   const result: BatchSubmitResult = {
-    allSucceeded:      effectiveFirstFailureIndex === -1,
+    allSucceeded: effectiveFirstFailureIndex === -1,
     firstFailureIndex: effectiveFirstFailureIndex,
     outcomes,
     successCount,
     failureCount,
   };
 
-  if ((options.throwOnError || options.throwOnPartial) && !result.allSucceeded) {
+  if (
+    (options.throwOnError || options.throwOnPartial) &&
+    !result.allSucceeded
+  ) {
     throw new BatchPartiallySubmittedError(result, transactions);
   }
 
@@ -1088,15 +1331,19 @@ export async function submitBatchLenient(
   rpcUrl: string,
   options: BatchSubmitOptions = {},
 ): Promise<BatchExecutionReport> {
-  if (!rpcUrl || typeof rpcUrl !== 'string') {
-    throw new BatchBuildError('submitBatchLenient requires a valid rpcUrl');
+  if (!rpcUrl || typeof rpcUrl !== "string") {
+    throw new BatchBuildError("submitBatchLenient requires a valid rpcUrl");
   }
   if (!Array.isArray(transactions)) {
-    throw new BatchBuildError('submitBatchLenient requires an array of BuiltBatchTransaction');
+    throw new BatchBuildError(
+      "submitBatchLenient requires an array of BuiltBatchTransaction",
+    );
   }
 
-  const pollIntervalMs  = options.pollIntervalMs  ?? DEFAULT_SUBMIT_POLL_INTERVAL_MS;
-  const maxPollAttempts = options.maxPollAttempts ?? DEFAULT_SUBMIT_MAX_POLL_ATTEMPTS;
+  const pollIntervalMs =
+    options.pollIntervalMs ?? DEFAULT_SUBMIT_POLL_INTERVAL_MS;
+  const maxPollAttempts =
+    options.maxPollAttempts ?? DEFAULT_SUBMIT_MAX_POLL_ATTEMPTS;
   const server = createRpcServer(rpcUrl);
 
   const outcomes: LenientBatchOutcome[] = [];
@@ -1105,9 +1352,16 @@ export async function submitBatchLenient(
     outcomes.push(outcome);
     if (options.onProgress) {
       try {
-        options.onProgress({ index: outcome.index, method: outcome.method, status: outcome.status });
+        options.onProgress({
+          index: outcome.index,
+          method: outcome.method,
+          status: outcome.status,
+        });
       } catch (handlerErr) {
-        console.warn('[submitBatchLenient] onProgress handler error:', handlerErr);
+        console.warn(
+          "[submitBatchLenient] onProgress handler error:",
+          handlerErr,
+        );
       }
     }
   }
@@ -1120,8 +1374,8 @@ export async function submitBatchLenient(
       return {
         index: built.index,
         method: built.method,
-        status: 'SKIPPED' as BatchTxStatus,
-        error: 'Aborted',
+        status: "SKIPPED" as BatchTxStatus,
+        error: "Aborted",
       };
     }
 
@@ -1129,7 +1383,7 @@ export async function submitBatchLenient(
       return {
         index: built.index,
         method: built.method,
-        status: 'SUCCESS' as BatchTxStatus,
+        status: "SUCCESS" as BatchTxStatus,
         txHash: `dry-run:${built.index}`,
         dryRun: true,
       };
@@ -1144,7 +1398,7 @@ export async function submitBatchLenient(
         return {
           index: built.index,
           method: built.method,
-          status: 'ERROR' as BatchTxStatus,
+          status: "ERROR" as BatchTxStatus,
           error: `Sign failed: ${msg}`,
         };
       }
@@ -1152,24 +1406,26 @@ export async function submitBatchLenient(
 
     let sent: SorobanRpc.Api.SendTransactionResponse;
     try {
-      const tx = new Transaction(xdrToSubmit, options.networkPassphrase ?? '');
+      const tx = new Transaction(xdrToSubmit, options.networkPassphrase ?? "");
       sent = await server.sendTransaction(tx);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return {
         index: built.index,
         method: built.method,
-        status: 'ERROR' as BatchTxStatus,
+        status: "ERROR" as BatchTxStatus,
         error: `Submit failed: ${msg}`,
       };
     }
 
-    if (sent.status === 'ERROR') {
-      const msg = sent.errorResult ? JSON.stringify(sent.errorResult) : 'Transaction rejected by network';
+    if (sent.status === "ERROR") {
+      const msg = sent.errorResult
+        ? JSON.stringify(sent.errorResult)
+        : "Transaction rejected by network";
       return {
         index: built.index,
         method: built.method,
-        status: 'FAILED' as BatchTxStatus,
+        status: "FAILED" as BatchTxStatus,
         error: msg,
       };
     }
@@ -1181,17 +1437,22 @@ export async function submitBatchLenient(
 
   // Poll all hashes in parallel. Collect outcomes as they complete.
   const pollPromises = submissions
-    .filter((result): result is { index: number; method: string; hash: string } => 'hash' in result)
+    .filter(
+      (result): result is { index: number; method: string; hash: string } =>
+        "hash" in result,
+    )
     .map(async ({ index, method, hash }) => {
       for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
-        await new Promise<void>(resolve => setTimeout(resolve, pollIntervalMs));
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, pollIntervalMs),
+        );
 
         if (options.signal?.aborted) {
           return {
             index,
             method,
-            status: 'ERROR' as BatchTxStatus,
-            error: 'Aborted during polling',
+            status: "ERROR" as BatchTxStatus,
+            error: "Aborted during polling",
           };
         }
 
@@ -1203,20 +1464,25 @@ export async function submitBatchLenient(
           return {
             index,
             method,
-            status: 'ERROR' as BatchTxStatus,
+            status: "ERROR" as BatchTxStatus,
             error: `Poll failed: ${msg}`,
           };
         }
 
         if (status.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
-          return { index, method, status: 'SUCCESS' as BatchTxStatus, txHash: hash };
+          return {
+            index,
+            method,
+            status: "SUCCESS" as BatchTxStatus,
+            txHash: hash,
+          };
         }
 
         if (status.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
           return {
             index,
             method,
-            status: 'FAILED' as BatchTxStatus,
+            status: "FAILED" as BatchTxStatus,
             error: `Transaction failed on-chain: ${hash}`,
           };
         }
@@ -1225,7 +1491,7 @@ export async function submitBatchLenient(
       return {
         index,
         method,
-        status: 'ERROR' as BatchTxStatus,
+        status: "ERROR" as BatchTxStatus,
         error: `Transaction timed out after ${maxPollAttempts} poll attempts: ${hash}`,
       };
     });
@@ -1234,9 +1500,9 @@ export async function submitBatchLenient(
 
   // Merge submission outcomes and poll outcomes.
   for (const result of submissions) {
-    if ('hash' in result) {
+    if ("hash" in result) {
       // This was a successful submission; look for its poll result.
-      const pollOutcome = pollResults.find(pr => pr.index === result.index);
+      const pollOutcome = pollResults.find((pr) => pr.index === result.index);
       if (pollOutcome) {
         pushOutcome(pollOutcome as LenientBatchOutcome);
       }
@@ -1245,11 +1511,11 @@ export async function submitBatchLenient(
     }
   }
 
-  const successCount = outcomes.filter(o => o.status === 'SUCCESS').length;
+  const successCount = outcomes.filter((o) => o.status === "SUCCESS").length;
   const failureCount = outcomes.length - successCount;
   const failedIndices = outcomes
-    .filter(o => o.status === 'FAILED' || o.status === 'ERROR')
-    .map(o => o.index);
+    .filter((o) => o.status === "FAILED" || o.status === "ERROR")
+    .map((o) => o.index);
 
   return {
     allSucceeded: failureCount === 0,
@@ -1315,9 +1581,12 @@ export interface BatchTxOptions {
 export const DEFAULT_CHUNK_SIZE = 50;
 
 /** Split an array into consecutive chunks of at most `chunkSize` items. */
-export function chunkItems<T>(items: readonly T[], chunkSize: number = DEFAULT_CHUNK_SIZE): T[][] {
+export function chunkItems<T>(
+  items: readonly T[],
+  chunkSize: number = DEFAULT_CHUNK_SIZE,
+): T[][] {
   if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
-    throw new RangeError('chunkSize must be a positive integer');
+    throw new RangeError("chunkSize must be a positive integer");
   }
 
   const chunks: T[][] = [];
@@ -1343,7 +1612,7 @@ export async function processBatch<T, R>(
 ): Promise<BatchTxResult<R>> {
   const chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
   if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
-    throw new RangeError('chunkSize must be a positive integer');
+    throw new RangeError("chunkSize must be a positive integer");
   }
 
   const onProgress = options.onProgress;
@@ -1380,7 +1649,10 @@ export async function processBatch<T, R>(
         completedItems,
         totalItems: items.length,
         itemsInChunk: chunk.length,
-        percent: items.length === 0 ? 100 : Math.round((completedItems / items.length) * 100),
+        percent:
+          items.length === 0
+            ? 100
+            : Math.round((completedItems / items.length) * 100),
       });
     }
   }
